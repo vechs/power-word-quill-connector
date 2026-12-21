@@ -1,6 +1,6 @@
 # Call Notes for Foundry VTT 14
 
-One relay serves multiple worlds on one Foundry instance. The GM connects the module for their world and players register themselves. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
+One relay serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
 
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
@@ -41,7 +41,7 @@ worlds:
 The [Relay container workflow](https://github.com/vechs/call-notes-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
-- A Git tag such as `v0.2.0` publishes the corresponding image tag and leaves `latest` unchanged. Every publish also writes `sha-<full Git commit ID>`. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
+- A Git tag such as `v0.2.2` publishes the corresponding image tag and leaves `latest` unchanged. Every publish also writes `sha-<full Git commit ID>`. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
 [GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
@@ -146,7 +146,14 @@ Upgrade the relay, desktop and module together for protocol 1. The module ID, di
 2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
 3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 
-To inspect the installer locally, run `python3 package.py --github-tag v0.2.3` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
+To inspect the installer locally, derive the tag from the checked-out source.
+
+```sh
+version=$(python3 -c 'import json; print(json.load(open("module/module.json"))["version"])')
+python3 package.py --github-tag "v$version"
+```
+
+Only `module-release/module.json` and the matching `call-notes-connector-X.Y.Z.zip` are release assets. Older versioned ZIPs can remain in the output directory. The stable manifest changes when a GitHub Release becomes Latest. The GitHub-generated source archives are unsuitable for Foundry installation.
 
 ### Optional self-hosting
 
@@ -187,6 +194,20 @@ For manual installation, run `python3 package.py` and extract `call-notes-connec
 The module migrates existing saved connections into hidden Foundry client settings per world, user and role. **Saved in this browser** means the key field can stay blank. A saved key only goes to the previously confirmed HTTPS address. To change addresses, supply a new key. Changing profiles, clearing site data or leaving private browsing may require pairing again.
 
 Use **trusted, separate browser profiles**. Browser storage is readable by scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
+
+### Check the connection
+
+Open **Configure relay** in the corresponding Foundry profile. These messages describe different stages of sign-in.
+
+| Status | Next step |
+| --- | --- |
+| Waiting for the active GM | The active GM must enter this world with their saved connection. A second GM stays idle while another GM is active. |
+| Connected · syncing player registrations | Keep this GM tab open. Players can pair themselves without approval. |
+| Connected · waiting for the recorder | Start the transcript and choose **Connect Foundry** in the desktop app. |
+| Connected · recorder subscribed | Send a public message with the chat filter enabled in both places to check delivery. |
+| Registration has changed | Check the campaign and re-enter its current player token. Automatic login stops when the stored token no longer matches the player verifier. |
+
+If this browser still asks for a key, check that the site address, profile, world, account and role match the original pairing. **Disconnect and forget** clears that local connection. On a player account it also removes the server-side verifier. To stop receiving events for a single recording, use **Disconnect Foundry** in Call Notes instead.
 
 ## Browser workload
 
@@ -237,4 +258,4 @@ PF2E cards use a short category label, including attacks, damage, saves, initiat
 
 From the source checkout run `python3 tests/test_package.py` for the install layouts, `node --test tests/*.test.mjs` using Node 22+ and `.venv/bin/python relay/test_server.py` with OpenSSL available. Tests use simulated Foundry documents, temporary local TLS credentials and loopback sockets. Run `sh tests/relay-image.sh` from the source checkout for the same Docker image tests used in CI. For Podman set `CONTAINER_ENGINE=podman`. The test defaults to the host architecture. Passing `amd64` or `arm64` explicitly requires a matching host or emulation. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
 
-Before deployment exercise a real v14 table with separate browser profiles. Confirm public chat, a normal roll and a Hero Point reroll arrive once. Check that a whisper, a blind result and a hidden NPC roll never arrive. Disconnect the GM, rotate a player's token and check that the previous credential is refused.
+Before deployment exercise a real v14 table with separate browser profiles. Reload both accounts in each login order. Check that the GM sends the roster automatically, the player waits for the recorder and the desktop receives nothing before **Connect Foundry**. Confirm public chat, a normal roll and a Hero Point reroll arrive once. Check that a whisper, a blind result and a hidden NPC roll never arrive. Disconnect the GM, rotate a player's token and check that the previous credential is refused.

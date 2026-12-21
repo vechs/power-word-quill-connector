@@ -1,0 +1,33 @@
+# Call Notes Connector contributor guide
+
+Read [README.md](README.md) for installation, pairing and operations. This repository contains the Foundry VTT 14 module and the relay. It can be cloned independently or checked out as `FoundryVTT/` inside Call Notes. Keep commits scoped to the correct repository and make them only when requested. Treat signing a release, pushing tags and publishing images as separate from a local commit.
+
+## Browser module
+
+- Keep the module ID and storage namespace `call-notes-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.
+- The public relay address is a world setting. Store only the scoped player verifier on the User document. Keep the GM secret in the relay config and GM browser. Revocation and token rotation must invalidate old registrations. Keep authentication data out of URLs, logs, chat and release assets.
+- On world login, only the active GM sends the roster. Send a fresh snapshot per connection, skip unrelated changes and duplicate snapshots, and propagate disconnects and revocations immediately. Let a player arrive first. Keep waiting for the GM separate from bounded retries while the roster syncs.
+- Publish only from the player's browser while the recorder is subscribed. Keep the visibility checks and public field allowlist in `module/events.mjs`. Exclude private chat, blind results, GM-only rolls, hidden combatants, creature statistics, raw HTML, formulas and targets. Use explicit PF2E flags for Hero Point rerolls.
+- Keep the 12 filter categories aligned with the relay and both desktop apps. Skip disabled categories early. Establish a fresh encounter baseline on subscription or re-enabling markers. Never replay missed turns or expose initiative order. Keep markers separate from chapters.
+
+## Relay and desktop boundary
+
+- Keep protocol 1 compatible across `module/main.mjs`, `relay/server.py` and the Call Notes Rust backend. Authenticate browser ticket requests over HTTPS, check the configured origin and consume single-use tickets in the first WebSocket frame. The desktop uses a bearer header and requires the echoed protocol header. Preserve retry delays and trusted proxy limits.
+- Isolate worlds, rosters, tickets, publishers and subscriptions. Reject ambiguous player credentials. A GM disconnect clears that world's roster. Losing a publisher closes its desktop stream. Keep the relay free of chat history.
+- Call Notes starts its subscription only on **Connect Foundry** during capture. Coordinate protocol, event schema and filter changes with `Backend/src/foundry.rs`, `Sources/Foundry.swift` and `Linux/Desktop/src/ui/foundry.rs` in the desktop repository.
+
+## Checks and releases
+
+From this checkout, use Node 22+, Python with the relay dependencies, OpenSSL and temporary loopback sockets. Use synthetic credentials and fixtures.
+
+```sh
+node --test tests/*.test.mjs
+python3 tests/test_package.py
+.venv/bin/python relay/test_server.py
+```
+
+When nested, run `FoundryVTT/.venv/bin/python Tests/Foundry/relay.py` from the Call Notes root for the Rust desktop round trip. Report live browser verification separately. For image or proxy changes, follow the [container checks](README.md#checks) and verify both Compose runtimes with temporary configuration.
+
+Use `python3 package.py` for manual ZIPs. Keep the manual enclosing folder separate from the URL installer's root-level manifest. Publish only the matching manifest and versioned installer per the [release procedure](README.md#publish-a-new-version). Never package private configuration, credentials, certificates or virtual environments.
+
+Version tags trigger the module release and versioned GHCR image. The relay workflow tests native Linux AMD64 and ARM64. Keep `latest` on the main-branch image workflow. After an authorized release, verify the stable manifest, downloadable ZIP contents and both image architectures against the tagged commit.
