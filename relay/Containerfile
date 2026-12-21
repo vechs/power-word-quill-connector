@@ -1,0 +1,9 @@
+FROM docker.io/library/python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+COPY server.py .
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["python", "-I", "-B", "-u", "/app/server.py"]
+CMD ["/config/config.yaml", "--listen", "0.0.0.0"]

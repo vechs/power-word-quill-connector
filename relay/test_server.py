@@ -11,23 +11,53 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 
-from server import Config, application, valid_event
+from server import Config, World, application, valid_event
 
 ORIGIN = "https://table.example.org"
 GM = "a" * 64
+SECOND_GM = "f" * 64
+THREE = "d" * 64
 ONE = "b" * 64
 TWO = "c" * 64
 EVENT = {"id": "roll1", "user": "Archie", "token": "Kelemvor", "kind": "hero_point",
          "text": "Reroll with Hero Point · 15", "total": 15}
 
 
-def member(user, token):
+def member(user, token, world="game"):
     return {"id": user, "name": user, "token": "Character",
-            "verifier": sha256(f"cn-v1:game:{user}:{token}".encode()).hexdigest()}
+            "verifier": sha256(f"cn-v1:{world}:{user}:{token}".encode()).hexdigest()}
 
 
 def bearer(key):
     return {"Authorization": f"Bearer {key}"}
+
+
+class Configuration(unittest.TestCase):
+    def read(self, extra):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.yaml"
+            path.write_text(f"foundry_origin: {ORIGIN}\n" + extra)
+            return Config.read(path)
+
+    def test_multi_world_and_legacy(self):
+        cfg = self.read(f"worlds:\n  - world: game\n    gm_secret: '{GM}'\n  - world: table\n    gm_secret: '{SECOND_GM}'\n")
+        self.assertEqual([w.world for w in cfg.worlds], ["game", "table"])
+        self.assertIsNone(cfg.tls_context(Path(".")))
+        old = self.read(f"world: game\ngm_secret: '{GM}'\ntls_certificate: cert.pem\ntls_key: key.pem\n")
+        self.assertEqual(old.worlds, (World("game", GM),))
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(OSError):
+            old.tls_context(Path(folder))
+
+    def test_invalid_configs_fail_closed(self):
+        base = f"worlds:\n  - world: game\n    gm_secret: '{GM}'\n"
+        for data in ["worlds: []", "worlds: {}", base + "tls_key: key.pem",
+                     base + "tls_certificate: cert.pem", base + "tls_key: ''\ntls_certificate: ''",
+                     base + "tls_certificate:\ntls_key:", base + "foundry_url: 123",
+                     base + "port: 0", base + "world: other", base + "gm_secret: test",
+                     base + f"  - world: game\n    gm_secret: '{SECOND_GM}'",
+                     base + f"  - world: other\n    gm_secret: '{GM}'"]:
+            with self.assertRaises((ValueError, TypeError)):
+                self.read(data)
 
 
 class Session(unittest.IsolatedAsyncioTestCase):
@@ -41,8 +71,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                         "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE"], check=True, capture_output=True)
-        cls.server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        cls.server_context.load_cert_chain(cert, key)
+
         cls.client_context = ssl.create_default_context(cafile=str(cert))
 
     async def asyncSetUp(self):
@@ -55,9 +84,10 @@ class Session(unittest.IsolatedAsyncioTestCase):
         mock = TestServer(upstream)
         await mock.start_server()
         self.addAsyncCleanup(mock.close)
-        config = Config("game", GM, ORIGIN, "", "", str(mock.make_url("/")))
+        config = Config(ORIGIN, (World("game", GM), World("table", SECOND_GM)),
+                        foundry_url=str(mock.make_url("/")), tls_certificate="cert.pem", tls_key="key.pem")
         server = TestServer(application(config))
-        await server.start_server(ssl=self.server_context)
+        await server.start_server(ssl=config.tls_context(self.cert.parent))
         self.client = TestClient(server, connector=aiohttp.TCPConnector(ssl=self.client_context))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -131,6 +161,37 @@ class Session(unittest.IsolatedAsyncioTestCase):
         for ws in (reader_b, publisher_b):
             self.assertEqual((await ws.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
         await self.desktop(TWO, 403)
+
+    async def test_separate_worlds_same_user_id(self):
+        first = await self.roster()
+        await self.ticket("gm", "gm", GM, 403, world="table")
+        second = await self.connect(await self.ticket("gm", "gm", SECOND_GM, world="table"))
+        self.assertTrue((await second.receive_json(timeout=2))["ready"])
+        await second.send_json({"players": [member("a", THREE, "table"), member("b", TWO, "table")]})
+        await self.ticket("player", "a", ONE, 403, world="table")
+        await self.ticket("player", "a", THREE, 403, world="game")
+        # Reusing TWO in two worlds must not select either arbitrarily.
+        await self.desktop(TWO, 403)
+
+        async def subscribe(world, token):
+            publisher = await self.connect(await self.ticket("player", "a", token, world=world))
+            self.assertTrue((await publisher.receive_json(timeout=2))["ready"])
+            reader = await self.desktop(token)
+            self.assertTrue((await publisher.receive_json(timeout=2))["listening"])
+            return publisher, reader
+
+        a, reader_a = await subscribe("game", ONE)
+        b, reader_b = await subscribe("table", THREE)
+        await a.send_json(EVENT)
+        self.assertEqual(await reader_a.receive_json(timeout=2), EVENT)
+        await b.send_json({**EVENT, "id": "other"})
+        self.assertEqual((await reader_b.receive_json(timeout=2))["id"], "other")
+        await first.close()
+        for socket in (reader_a, a):
+            self.assertEqual((await socket.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+        await self.desktop(ONE, 403)
+        await b.send_json({**EVENT, "id": "still-online"})
+        self.assertEqual((await reader_b.receive_json(timeout=2))["id"], "still-online")
 
     async def test_module_disconnect(self):
         await self.roster()

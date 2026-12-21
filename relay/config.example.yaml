@@ -1,9 +1,19 @@
-# Use a separate relay instance and a unique key for each world.
-world: example-world
-gm_secret: "replace-with-64-random-lowercase-hex-characters"
+# Shared by all worlds on this Foundry instance.
 foundry_origin: https://foundry.example.org
+# In a container use the Foundry service name or a reachable host address.
 foundry_url: http://localhost:30000
+
+# Caddy or another reverse proxy terminates HTTPS/WSS by default.
 listen: 127.0.0.1
-port: 8443
-tls_certificate: fullchain.pem
-tls_key: privkey.pem
+port: 8080
+
+# For direct TLS, supply BOTH paths (relative to this file or absolute).
+# tls_certificate: fullchain.pem
+# tls_key: privkey.pem
+
+# Generate a separate key for each world with openssl rand -hex 32.
+worlds:
+  - world: example-world
+    gm_secret: "replace-with-64-random-lowercase-hex-characters"
+  - world: second-world
+    gm_secret: "replace-with-a-different-64-character-hex-key"

@@ -8,5 +8,6 @@ with ZipFile(root / "call-notes-module.zip", "w", ZIP_DEFLATED) as module:
         module.write(root / "module" / name, "call-notes/" + name)
 with ZipFile(root / "call-notes-relay.zip", "w", ZIP_DEFLATED) as relay:
     for name in ("README.md", "relay/config.example.yaml", "relay/requirements.txt",
-                 "relay/server.py", "relay/test_server.py"):
+                 "relay/server.py", "relay/test_server.py", "relay/Containerfile", "relay/.dockerignore",
+                 "tests/container.sh"):
         relay.write(root / name, name)
