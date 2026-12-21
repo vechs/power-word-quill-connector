@@ -1,0 +1,9 @@
+# Use a separate relay instance and a unique key for each world.
+world: example-world
+gm_secret: "replace-with-64-random-lowercase-hex-characters"
+foundry_origin: https://foundry.example.org
+foundry_url: http://localhost:30000
+listen: 127.0.0.1
+port: 8443
+tls_certificate: fullchain.pem
+tls_key: privkey.pem
