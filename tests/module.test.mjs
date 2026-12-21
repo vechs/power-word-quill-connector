@@ -13,7 +13,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   const playerKey = "a".repeat(64);
   const gmKey = "b".repeat(64);
   const ticket = "c".repeat(64);
-  let menu, verifier, worldURL = "", filters = {};
+  let menu, verifier, onFilters, worldURL = "", filters = {};
   const player = {
     name: "User", id: "player", isGM: false, active: true,
     character: { id: "player-character", name: "Hero", hasPlayerOwner: true, type: "character" },
@@ -28,9 +28,13 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
             settings: { register: (module, key, options) => {
                 assert.equal(module, "call-notes-connector");
                 assert.equal(options.scope, key === "relay" ? "world" : "user");
+                if (key === "events") onFilters = options.onChange;
               },
               get: (_, key) => key === "relay" ? worldURL : filters,
-              set: async (_, key, value) => { if (key === "relay") worldURL = value; else filters = value; },
+              set: async (_, key, value) => {
+                if (key === "relay") worldURL = value;
+                else { filters = value; onFilters(filters); }
+              },
               registerMenu: (_, key, options) => { menu = options.type; } } },
     Hooks: { once: saveHook, on: saveHook },
     ui: { notifications: { info() {}, error: assert.fail, warn: assert.fail } },
@@ -85,7 +89,13 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   checkboxes["event-chat"].checked = false;
   await save.callback(null, { form: { elements: checkboxes } });
   assert.equal(posted.length, 1);
-  hooks.createChatMessage({ ...message, id: "filtered" });
+  let lookups = 0;
+  hooks.createChatMessage({ ...message, id: "filtered", get speaker() { lookups++; return {}; } });
+  assert.equal(lookups, 0);
+  sockets[0].bufferedAmount = 65537;
+  hooks.createChatMessage({ ...message, get visible() { lookups++; return true; } });
+  assert.equal(lookups, 0);
+  sockets[0].bufferedAmount = 0;
   assert.equal(sockets[0].sent.length, 2);
   const turn = { hidden: false, visible: true, actor: player.character, token: { hidden: false, actor: player.character } };
   game.combat = { active: true, visible: true, round: 1, combatant: turn, combatants: [turn] };
@@ -95,8 +105,14 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   checkboxes["event-encounter"].checked = false;
   await save.callback(null, { form: { elements: checkboxes } });
   game.combat.round++;
+  game.combat.combatants = { some() { lookups++; return true; } };
   hooks.combatTurnChange(game.combat);
   hooks.deleteCombat(game.combat);
+  assert.equal(lookups, 0);
+  game.combat.combatants = [turn];
+  checkboxes["event-encounter"].checked = true;
+  await save.callback(null, { form: { elements: checkboxes } });
+  hooks.combatTurnChange(game.combat);
   assert.equal(sockets[0].sent.length, 5);
   sockets[0].onmessage({ data: JSON.stringify({ listening: false }) });
   hooks.createChatMessage(message);
@@ -110,11 +126,33 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.deepEqual(JSON.parse(messages[1]), { players: [{ name: "User", id: "player", token: "Hero", verifier }] });
   assert.ok(!messages.join("").includes(gmKey));
   assert.ok(!messages.join("").includes(playerKey));
+  let reads = 0;
+  player.getFlag = () => { reads++; return verifier; };
+  for (let i = 0; i < 1000; i++) {
+    hooks.updateActor(player.character, { system: { attributes: { hp: { value: i } } } });
+    hooks.updateUser(player, { flags: { unrelated: { value: i } } });
+  }
+  assert.equal(reads, 0);
+  hooks.updateActor(player.character, { name: "Hero" });
+  assert.equal(messages.length, 2);
   player.active = false;
   hooks.userConnected(player, false);
   assert.deepEqual(JSON.parse(messages[2]), { players: [] });
+  player.active = true;
+  hooks.userConnected(player, true);
+  assert.equal(messages[3], messages[1]);
+  player.character.prototypeToken = { name: "Mira" };
+  hooks.updateActor(player.character, { "prototypeToken.name": "Mira" });
+  assert.equal(JSON.parse(messages[4]).players[0].token, "Mira");
+  verifier = undefined;
+  hooks.updateUser(player, { flags: { "call-notes-connector": { "-=verifier": null } } });
+  assert.deepEqual(JSON.parse(messages[5]), { players: [] });
+  verifier = "d".repeat(64);
+  hooks.updateUser(player, { "flags.call-notes-connector.verifier": verifier });
+  assert.equal(JSON.parse(messages[6]).players[0].verifier, verifier);
 
   const errors = [];
+  const success = globalThis.fetch;
   ui.notifications.error = ui.notifications.warn = message => errors.push(message);
   for (const [code, phrase] of [[403, /GM key/], [409, /already connected/], [429, /Retrying in 42s/],
                                 [503, /foundry_url/], [426, /protocol mismatch/], [200, /protocol mismatch/]]) {
@@ -128,4 +166,11 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
     assert.ok(!diagnostic.includes(gmKey));
     assert.equal(sockets.length, 2);
   }
+  globalThis.fetch = success;
+  hooks.ready();
+  await setImmediate();
+  sockets[2].onopen();
+  sockets[2].onmessage({ data: JSON.stringify({ ready: true }) });
+  assert.deepEqual(sockets[2].sent, [ticket, messages[6]]);
+  hooks.pagehide();
 });

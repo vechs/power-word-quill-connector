@@ -2,7 +2,7 @@
   "id": "call-notes-connector",
   "title": "Call Notes Connector",
   "description": "Publish public chat, rolls and PF2E encounter markers from your player view to a paired Call Notes recorder.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "url": "https://github.com/vechs/call-notes-connector",
   "manifest": "https://github.com/vechs/call-notes-connector/releases/latest/download/module.json",
   "compatibility": {"minimum": "14", "verified": "14", "maximum": "14"},

@@ -143,10 +143,10 @@ Upgrade the relay, desktop and module together for protocol 1. The module ID, di
 ### Publish a new version
 
 1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/call-notes-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
-2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.2` run `git tag v0.2.2` and `git push origin v0.2.2`. The tag also publishes the corresponding relay image.
+2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.3` run `git tag v0.2.3` and `git push origin v0.2.3`. The tag also publishes the corresponding relay image.
 3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 
-To inspect the installer locally, run `python3 package.py --github-tag v0.2.1` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
+To inspect the installer locally, run `python3 package.py --github-tag v0.2.2` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
 
 ### Optional self-hosting
 
@@ -183,6 +183,10 @@ For manual installation, run `python3 package.py` and extract `call-notes-connec
 5. To revoke registration use **Disconnect and forget** from the player’s module settings. To rotate a player key, generate a replacement in Call Notes and register it in Foundry. The relay closes old subscriptions. GM logout or loss of the GM socket clears only that world's registrations from relay memory until its GM reconnects.
 
 The module retains the relay URL and key locally per world, Foundry user and role across restarts. Use **trusted, separate browser profiles**. Browser storage is readable by other scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
+
+## Browser workload
+
+The GM sends the player roster on connection and when membership, registration or public identity changes. Hit point updates and unrelated user flags skip the roster scan. Each player processes chat only while a recorder is subscribed. Disabling encounter markers stops combat tracking until re-enabled, with no replay of skipped turns.
 
 ## Connection status and authentication limits
 

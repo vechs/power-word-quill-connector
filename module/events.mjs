@@ -57,7 +57,7 @@ function kindOf(message, pf, rolled) {
   return rolled ? "roll" : "chat";
 }
 
-export function project(game, message) {
+export function project(game, message, filters = {}) {
   if (game.user?.isGM !== false || !game.user.active ||
       message.visible !== true || message.isContentVisible !== true ||
       message.blind !== false || !Array.isArray(message.whisper) || message.whisper.length ||
@@ -73,6 +73,10 @@ export function project(game, message) {
       [message.rollMode, context?.rollMode].some(mode => mode != null && !["publicroll", "public"].includes(mode))) {
     return null;
   }
+
+  const rolled = message.isRoll === true;
+  const kind = kindOf(message, pf, rolled);
+  if (!enabled({ kind }, filters) || rolled !== Boolean(message.rolls?.length)) return null;
 
   const speaker = message.speaker ?? {};
   const event = { id: message.id, user };
@@ -95,9 +99,6 @@ export function project(game, message) {
   }
   if (actor && (actor.hasPlayerOwner !== true || actor.type === "npc")) return null;
 
-  const rolled = message.isRoll === true;
-  if (rolled !== Boolean(message.rolls?.length)) return null;
-  const kind = kindOf(message, pf, rolled);
   if (kind === "chat") {
     const text = plainChat(message.content);
     return text ? { ...event, kind, text } : null;

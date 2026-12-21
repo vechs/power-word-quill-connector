@@ -1,4 +1,4 @@
-import { clean, enabled, Encounters, FILTERS, project } from "./events.mjs";
+import { clean, Encounters, FILTERS, project } from "./events.mjs";
 
 const MODULE = "call-notes-connector";
 const PROTOCOL = 1;
@@ -7,8 +7,10 @@ const HEX = /^[0-9a-f]{64}$/;
 const key = () => [MODULE, game.world.id, game.user.id, game.user.isGM ? "gm" : "player"].join(".");
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
 let status = "Offline", waitingForGM = false;
+let lastRoster;
 
 function report(message) {
+  if (status === message) return;
   status = message;
   const element = document.querySelector("[data-call-notes-status]");
   if (element) element.textContent = message;
@@ -83,7 +85,8 @@ Hooks.once("init", () => {
     name: "Relay URL", scope: "world", config: false, type: String, default: ""
   });
   game.settings.register(MODULE, "events", {
-    name: "Public events", scope: "user", config: false, type: Object, default: {}
+    name: "Public events", scope: "user", config: false, type: Object, default: {},
+    onChange: syncEncounters
   });
   class Settings extends foundry.applications.api.DialogV2 {
     constructor() {
@@ -137,7 +140,10 @@ function roster() {
       ? clean(actor.prototypeToken?.name ?? actor.name, 100) : "";
     players.push({ id: u.id, name, token, verifier: hash });
   }
-  socket.send(JSON.stringify({ players }));
+  const packet = JSON.stringify({ players });
+  if (packet === lastRoster) return;
+  socket.send(packet);
+  lastRoster = packet;
 }
 
 function stop(message = "Offline") {
@@ -145,6 +151,7 @@ function stop(message = "Offline") {
   clearTimeout(retry);
   clearTimeout(handshake);
   waitingForGM = ready = listening = false;
+  lastRoster = undefined;
   encounters = undefined;
   socket?.close();
   socket = undefined;
@@ -246,11 +253,10 @@ async function connect(version) {
         }
       }
       if (gm || typeof data?.listening !== "boolean") return fail(UPGRADE);
-      if (!listening && data.listening) {
-        encounters = new Encounters();
-        observeCombat(game.combat, { baseline: true });
+      if (listening !== data.listening) {
+        listening = data.listening;
+        syncEncounters(filters());
       }
-      listening = data.listening;
       report(listening ? "Connected · recorder subscribed." : "Connected · waiting for the recorder.");
     };
     ws.onclose = () => fail(ready ? "Relay connection lost." : "Relay handshake failed. Check WebSocket proxying.", backoff);
@@ -260,37 +266,75 @@ async function connect(version) {
 Hooks.once("ready", restart);
 window.addEventListener("pagehide", () => stop());
 window.addEventListener("pageshow", event => { if (event.persisted) restart(); });
-for (const hook of ["updateUser", "userConnected", "deleteUser", "createUser"]) {
-  Hooks.on(hook, user => {
-    if (!game.ready) return;
-    if (game.user.isGM) {
-      if (game.users.activeGM?.id !== game.user.id) waitForGM();
-      else if (waitingForGM) restart();
-      else roster();
-    } else if (user.id === game.user.id && !user.getFlag(MODULE, "verifier")) stop();
-  });
+// Foundry may update user flags or a PF2E character many times in one
+// action. Only identity, membership and registration changes affect the GM.
+function affectsRoster(changed) {
+  if (!changed || "name" in changed || "character" in changed ||
+      "role" in changed || "active" in changed || "-=flags" in changed) return true;
+  if ("flags" in changed) {
+    const flags = changed.flags;
+    if (!flags || typeof flags !== "object" || MODULE in flags || ("-=" + MODULE) in flags) return true;
+  }
+  return Object.keys(changed).some(k => k === "flags.-=" + MODULE ||
+    k === "flags." + MODULE || k.startsWith("flags." + MODULE + "."));
 }
-Hooks.on("updateActor", actor => {
-  if (game.user.isGM && game.users.some(u => u.character?.id === actor.id)) roster();
+
+function membershipChanged(user) {
+  if (!game.ready) return;
+  if (game.user.isGM) {
+    if (game.users.activeGM?.id !== game.user.id) {
+      if (!waitingForGM) waitForGM();
+    } else if (waitingForGM) restart();
+    else roster();
+  } else if (user.id === game.user.id && !user.getFlag(MODULE, "verifier")) stop();
+}
+
+Hooks.on("updateUser", (user, changed) => {
+  if (affectsRoster(changed)) membershipChanged(user);
 });
-function publish(event) {
-  if (!listening || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 65536) return;
-  if (event && enabled(event, filters())) socket.send(JSON.stringify(event));
+for (const hook of ["userConnected", "deleteUser", "createUser"]) {
+  Hooks.on(hook, membershipChanged);
+}
+Hooks.on("updateActor", (actor, changed) => {
+  if (!ready || !game.user.isGM) return;
+  if (changed && !("name" in changed || "type" in changed || "ownership" in changed ||
+      "prototypeToken" in changed || "prototypeToken.name" in changed ||
+      Object.keys(changed).some(k => k.startsWith("ownership.")))) return;
+  if (game.users.some(u => u.active && !u.isGM && u.character?.id === actor.id)) roster();
+});
+
+function canPublish() {
+  return listening && socket?.readyState === WebSocket.OPEN && (socket.bufferedAmount ?? 0) <= 65536;
 }
 
 Hooks.on("createChatMessage", message => {
-  if (!listening) return;
+  if (!canPublish()) return;
   try {
-    publish(project(game, message));
+    const event = project(game, message, filters());
+    if (event) socket.send(JSON.stringify(event));
   } catch {
     // Unknown system data fails closed. Never log the underlying message.
   }
 });
 
+function syncEncounters(selected) {
+  if (!listening || selected.encounter === false) {
+    encounters = undefined;
+  } else if (!encounters) {
+    // Never replay turns that took place while the filter was off.
+    encounters = new Encounters();
+    observeCombat(game.combat, { baseline: true });
+  }
+}
+
 function observeCombat(combat, options) {
-  if (!listening && !options?.baseline) return;
+  if (!encounters) return;
   try {
-    for (const event of encounters.observe(game, combat, options)) publish(event);
+    if (filters().encounter === false) return;
+    const events = encounters.observe(game, combat, options);
+    for (const event of events) {
+      if (canPublish()) socket.send(JSON.stringify(event));
+    }
   } catch {
     // Unresolved player visibility must never produce a marker.
   }
