@@ -11,6 +11,31 @@ import package
 
 
 class Package(unittest.TestCase):
+    def test_github_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            version = json.loads((package.ROOT / "module/module.json").read_bytes())["version"]
+            tag = f"v{version}"
+            for invalid in ["v0.0.0-invalid", version, tag + ".1", tag + "-beta"]:
+                with self.assertRaises(ValueError):
+                    package.build(root, github_tag=invalid)
+            self.assertFalse((root / "module-release").exists())
+            package.build(root, github_tag=tag)
+            release = root / "module-release"
+            data = (release / "module.json").read_bytes()
+            metadata = json.loads(data)
+            repo = "https://github.com/vechs/call-notes-connector"
+            archive = f"call-notes-connector-{version}.zip"
+            self.assertEqual(metadata["version"], version)
+            self.assertEqual(metadata["manifest"], f"{repo}/releases/latest/download/module.json")
+            self.assertEqual(metadata["download"], f"{repo}/releases/download/{tag}/{archive}")
+            self.assertEqual({item.name for item in release.iterdir()}, {"module.json", archive})
+            with ZipFile(release / archive) as installer:
+                self.assertEqual(set(installer.namelist()), {"module.json", "main.mjs", "events.mjs"})
+                self.assertEqual(installer.read("module.json"), data)
+                for name in ("main.mjs", "events.mjs"):
+                    self.assertEqual(installer.read(name), (package.ROOT / "module" / name).read_bytes())
+
     def test_install(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

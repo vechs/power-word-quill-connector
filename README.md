@@ -2,6 +2,12 @@
 
 One relay serves multiple worlds on one Foundry instance. The GM connects the module for their world and players register themselves. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
 
+**Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
+
+```text
+https://github.com/vechs/call-notes-connector/releases/latest/download/module.json
+```
+
 ## Configure the relay
 
 From this repository or the extracted relay archive, create a private configuration file on first setup.
@@ -128,7 +134,21 @@ tls_key: privkey.pem
 
 ## Install Call Notes Connector by URL
 
+In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Modules → Install Module** and paste the [stable GitHub manifest](https://github.com/vechs/call-notes-connector/releases/latest/download/module.json) into **Manifest URL**. Foundry downloads the ZIP for that exact version. For subsequent updates, use Foundry’s update button. The installed manifest keeps the same update address across releases.
+
+If you installed the old `0.1` release manually, install once using the GitHub URL above to enable update checks. Use your own HTTPS relay address when pairing players. GitHub hosts the installer only.
+
 Upgrade the relay, desktop and module together for protocol 1. The module ID, directory and settings namespace are now `call-notes-connector`. If you installed the old `call-notes` folder, disable the old copy first. Re-enter the GM key and player tokens once in the new settings. Existing campaign registration files still work.
+
+### Publish a new version
+
+1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/call-notes-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
+2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.2` run `git tag v0.2.2` and `git push origin v0.2.2`. The tag also publishes the corresponding relay image.
+3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
+
+To inspect the installer locally, run `python3 package.py --github-tag v0.2.1` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
+
+### Optional self-hosting
 
 On the host, from the companion checkout or the extracted relay ZIP, generate release files for a directory on your HTTPS server. Replace the example hostname with your own.
 

@@ -32,13 +32,17 @@ def module_archive(path, manifest, prefix=""):
             module.write(ROOT / "module" / name, prefix + name)
 
 
-def build(output, base=None):
+def build(output, base=None, *, github_tag=None):
     source = (ROOT / "module/module.json").read_bytes()
     metadata = json.loads(source)
     module_id = metadata["id"]
     version = metadata["version"]
-    if module_id != "call-notes-connector" or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    if module_id != "call-notes-connector" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Check module ID and release version.")
+    if github_tag is not None:
+        if base is not None or github_tag != f"v{version}":
+            raise ValueError(f"Expected GitHub release tag v{version} for module/module.json.")
+        base = f"{metadata['url']}/releases/download/{github_tag}"
     module_archive(output / f"{module_id}.zip", source, module_id + "/")
     with ZipFile(output / "call-notes-relay.zip", "w", ZIP_DEFLATED) as relay:
         for name in RELAY:
@@ -49,15 +53,21 @@ def build(output, base=None):
         release = output / "module-release"
         release.mkdir(exist_ok=True)
         archive = f"{module_id}-{version}.zip"
-        metadata.update(manifest=f"{base}/module.json", download=f"{base}/{archive}")
+        if github_tag is None:
+            metadata["manifest"] = f"{base}/module.json"
+        metadata["download"] = f"{base}/{archive}"
         manifest = (json.dumps(metadata, indent=2) + "\n").encode()
         module_archive(release / archive, manifest)
         (release / "module.json").write_bytes(manifest)
-        print(f"Serve {release} at {base}/")
+        if github_tag is None:
+            print(f"Serve {release} at {base}/")
         print(f"Foundry manifest URL: {metadata['manifest']}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--module-base-url", type=public_base, help="HTTPS directory for the public manifest and versioned ZIP")
-    build(ROOT, parser.parse_args().module_base_url)
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--module-base-url", type=public_base, help="HTTPS directory for self-hosting the module")
+    target.add_argument("--github-tag", help="Build the GitHub Releases assets for a matching vX.Y.Z tag")
+    args = parser.parse_args()
+    build(ROOT, args.module_base_url, github_tag=args.github_tag)

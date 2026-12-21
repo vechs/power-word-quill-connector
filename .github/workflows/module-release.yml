@@ -1,0 +1,69 @@
+name: Foundry module release
+
+on:
+  pull_request:
+    paths:
+      - 'module/**'
+      - 'package.py'
+      - 'tests/*.mjs'
+      - 'tests/test_package.py'
+      - '.github/workflows/module-release.yml'
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    paths:
+      - 'module/**'
+      - 'package.py'
+      - 'tests/*.mjs'
+      - 'tests/test_package.py'
+      - '.github/workflows/module-release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: node --test tests/*.test.mjs
+      - run: python3 tests/test_package.py
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: foundry-module-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate tag and build the versioned installer
+        run: python3 package.py --github-tag "$GITHUB_REF_NAME"
+      - name: Publish the manifest and installer together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          version=${GITHUB_REF_NAME#v}
+          previous=${latest#v}
+          if [[ -n "$previous" ]] && [[ "$previous" == "$(printf '%s\n' "$previous" "$version" | sort -V | tail -1)" ]]; then
+            echo "::error::The module version must be newer than the latest release ($latest)."
+            exit 1
+          fi
+          manifest=$(jq -r '.manifest' module-release/module.json)
+          test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "Call Notes Connector $version" \
+            --notes "Install or update Call Notes Connector for Foundry VTT 14 using the [stable manifest]($manifest). Use the relay URL separately when pairing your recorder." \
+            module-release/module.json "module-release/call-notes-connector-$version.zip"
+          echo "Foundry manifest URL: $manifest" >> "$GITHUB_STEP_SUMMARY"
