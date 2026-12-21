@@ -7,6 +7,7 @@ import { FILTERS } from "../module/events.mjs";
 test("registration uses a scoped verifier and never broadcasts the player or GM key", async () => {
   const hooks = {};
   const settings = new Map();
+  const legacy = new Map();
   const posted = [];
   const sockets = [];
   const relay = "https://relay.example.org";
@@ -27,13 +28,15 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
     game: { user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
             settings: { register: (module, key, options) => {
                 assert.equal(module, "call-notes-connector");
-                assert.equal(options.scope, key === "relay" ? "world" : "user");
+                assert.equal(options.scope, key === "relay" ? "world" : key === "events" ? "user" : "client");
+                assert.equal(options.config, false);
                 if (key === "events") onFilters = options.onChange;
               },
-              get: (_, key) => key === "relay" ? worldURL : filters,
+              get: (_, key) => key === "relay" ? worldURL : key === "events" ? filters : settings.get(key) ?? {},
               set: async (_, key, value) => {
                 if (key === "relay") worldURL = value;
-                else { filters = value; onFilters(filters); }
+                else if (key === "events") { filters = value; onFilters(filters); }
+                else settings.set(key, value);
               },
               registerMenu: (_, key, options) => { menu = options.type; } } },
     Hooks: { once: saveHook, on: saveHook },
@@ -55,7 +58,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
     }
   });
   Object.defineProperty(globalThis, "localStorage", {
-    value: { getItem: key => settings.get(key), setItem: (key, value) => settings.set(key, value) }
+    value: { getItem: key => legacy.get(key), removeItem: key => legacy.delete(key) }
   });
   await import("../module/main.mjs");
   hooks.init();
@@ -85,6 +88,8 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.deepEqual(JSON.parse(sockets[0].sent[1]), { id: "chat1", user: "User", kind: "chat", text: "Hello" });
   const dialog = new menu().opts;
   assert.match(dialog.content, /recorder subscribed/);
+  assert.match(dialog.content, /Saved in this browser/);
+  assert.ok(!dialog.content.includes(playerKey));
   const save = dialog.buttons.find(b => b.action === "filters");
   checkboxes["event-chat"].checked = false;
   await save.callback(null, { form: { elements: checkboxes } });
@@ -122,6 +127,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   sockets[1].onmessage({ data: JSON.stringify({ ready: true }) });
   assert.equal(worldURL, relay);
   assert.ok(new menu().opts.content.includes(relay));
+  assert.ok(!new menu().opts.content.includes(gmKey));
   const messages = sockets[1].sent;
   assert.deepEqual(JSON.parse(messages[1]), { players: [{ name: "User", id: "player", token: "Hero", verifier }] });
   assert.ok(!messages.join("").includes(gmKey));

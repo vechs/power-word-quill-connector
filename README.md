@@ -143,10 +143,10 @@ Upgrade the relay, desktop and module together for protocol 1. The module ID, di
 ### Publish a new version
 
 1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/call-notes-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
-2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.3` run `git tag v0.2.3` and `git push origin v0.2.3`. The tag also publishes the corresponding relay image.
+2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
 3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 
-To inspect the installer locally, run `python3 package.py --github-tag v0.2.2` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
+To inspect the installer locally, run `python3 package.py --github-tag v0.2.3` with the current version. Only the two files in `module-release/` are release assets. The GitHub-generated source archives are unsuitable for Foundry installation.
 
 ### Optional self-hosting
 
@@ -177,12 +177,16 @@ For manual installation, run `python3 package.py` and extract `call-notes-connec
 ## Connect the table
 
 1. Enable **Call Notes Connector** in the world.
-2. The active GM opens **Configure Settings → Call Notes Connector → Configure relay**, enters the public HTTPS relay URL and GM key and selects **Connect**. Leave that Foundry session open. The module automatically updates the relay as players register, leave, join or rotate tokens.
-3. Each non-GM player opens **Campaign Settings → Register FoundryVTT** in Call Notes, enters the same public relay URL and copies their generated token. In their Foundry account they use **Configure Settings → Call Notes Connector → Configure relay** to verify the prefilled relay URL and enter the token, then **Connect**. No GM approval or separate relay allowlist is needed.
+2. The active GM opens **Configure Settings → Call Notes Connector → Configure relay**, enters the public HTTPS relay URL and GM key and selects **Save and connect**. Leave that Foundry session open. The module automatically updates the relay as players register, leave, join or rotate tokens.
+3. Each non-GM player opens **Campaign Settings → Register FoundryVTT** in Call Notes, enters the same public relay URL and copies their generated token. In their Foundry account they use **Configure Settings → Call Notes Connector → Configure relay** to verify the prefilled relay URL and enter the token, then **Save and connect**. No GM approval or separate relay allowlist is needed.
 4. Start a Call Notes transcript and select **Connect Foundry**. Keep the player's Foundry tab open. New eligible events appear while subscribed. There is no historical replay. One player publisher and one desktop subscription are allowed per registered account.
 5. To revoke registration use **Disconnect and forget** from the player’s module settings. To rotate a player key, generate a replacement in Call Notes and register it in Foundry. The relay closes old subscriptions. GM logout or loss of the GM socket clears only that world's registrations from relay memory until its GM reconnects.
 
-The module retains the relay URL and key locally per world, Foundry user and role across restarts. Use **trusted, separate browser profiles**. Browser storage is readable by other scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
+**Returning to a world.** The active GM reconnects and syncs the roster automatically. Registered players can sign in first and wait for the GM. Once connected, a player sees **Connected · waiting for the recorder** until they select **Connect Foundry** in Call Notes. Audio recording alone never starts the event feed.
+
+The module migrates existing saved connections into hidden Foundry client settings per world, user and role. **Saved in this browser** means the key field can stay blank. A saved key only goes to the previously confirmed HTTPS address. To change addresses, supply a new key. Changing profiles, clearing site data or leaving private browsing may require pairing again.
+
+Use **trusted, separate browser profiles**. Browser storage is readable by scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
 
 ## Browser workload
 

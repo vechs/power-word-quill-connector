@@ -4,8 +4,11 @@ const MODULE = "call-notes-connector";
 const PROTOCOL = 1;
 const HEX = /^[0-9a-f]{64}$/;
 
-const key = () => [MODULE, game.world.id, game.user.id, game.user.isGM ? "gm" : "player"].join(".");
+const role = () => game.user.isGM ? "gm" : "player";
+const legacyKey = () => [MODULE, game.world.id, game.user.id, role()].join(".");
+const registered = new Set();
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
+let rejections = 0;
 let status = "Offline", waitingForGM = false;
 let lastRoster;
 
@@ -43,6 +46,44 @@ function endpoint(input) {
   return url.href.replace(/\/+$/, "");
 }
 
+// Register once the world and current User are available. Client settings
+// share a browser profile, so give each identity its own independent slot.
+function registrationKey() {
+  const world = game.world.id;
+  const name = `registration-${world.length}-${world}-${game.user.id}-${role()}`;
+  if (!registered.has(name)) {
+    game.settings.register(MODULE, name, {
+      name: "Saved relay connection", scope: "client", config: false, type: Object, default: {}
+    });
+    registered.add(name);
+  }
+  return name;
+}
+
+function savedConnection() {
+  const saved = game.settings.get(MODULE, registrationKey());
+  return saved?.token ? saved : null;
+}
+
+async function storeConnection(connection) {
+  const old = legacyKey();
+  await game.settings.set(MODULE, registrationKey(), connection);
+  const stored = savedConnection();
+  if (stored?.url !== connection.url || stored?.token !== connection.token) throw Error();
+  localStorage.removeItem(old);
+}
+
+async function restoreConnection() {
+  const current = savedConnection();
+  if (current) return current;
+  const old = localStorage.getItem(legacyKey());
+  if (!old) return null;
+  const { url, token } = JSON.parse(old);
+  if (!HEX.test(token) || endpoint(url) !== url) throw Error();
+  await storeConnection({ url, token });
+  return { url, token };
+}
+
 async function verifier(secret) {
   const data = new TextEncoder().encode(`cn-v1:${game.world.id}:${game.user.id}:${secret}`);
   const hash = await crypto.subtle.digest("SHA-256", data);
@@ -53,17 +94,26 @@ async function register(button) {
   const { relay, secret } = button.form.elements;
   try {
     const url = endpoint(relay.value.trim());
-    const token = secret.value.trim();
+    const saved = savedConnection();
+    const token = secret.value.trim() || saved?.token;
     if (!HEX.test(token)) throw Error();
+    if (saved && saved.url !== url && token === saved.token) {
+      return ui.notifications.error("Enter a new key when changing relay addresses.");
+    }
     // Only the public relay address is world-readable. Existing credentials
     // stay pinned to the URL that was confirmed when the key was entered.
     if (game.user.isGM) await game.settings.set(MODULE, "relay", url);
     else {
+      const hash = await verifier(token);
+      const changed = game.user.getFlag(MODULE, "verifier") !== hash;
+      if (changed && !secret.value.trim()) {
+        return ui.notifications.error("Registration changed. Enter the current player token.");
+      }
       await saveFilters(button);
-      await game.user.setFlag(MODULE, "verifier", await verifier(token));
+      if (changed) await game.user.setFlag(MODULE, "verifier", hash);
     }
-    localStorage.setItem(key(), JSON.stringify({ url, token }));
-    restart();
+    await storeConnection({ url, token });
+    return restart();
   } catch {
     ui.notifications.error("Call Notes needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
   }
@@ -71,12 +121,12 @@ async function register(button) {
 
 async function unregister() {
   stop();
-  localStorage.removeItem(key());
   try {
-    if (!game.user.isGM) await game.user.unsetFlag(MODULE, "verifier");
+    // A local storage error must not prevent revocation on the GM's roster.
+    await Promise.all([storeConnection({}), game.user.isGM ? null : game.user.unsetFlag(MODULE, "verifier")]);
     ui.notifications.info("Call Notes disconnected.");
   } catch {
-    ui.notifications.error("Call Notes stopped locally. Retry Disconnect to revoke registration in Foundry.");
+    ui.notifications.error("Call Notes stopped. Retry Disconnect and forget to finish removing the registration.");
   }
 }
 
@@ -91,7 +141,9 @@ Hooks.once("init", () => {
   class Settings extends foundry.applications.api.DialogV2 {
     constructor() {
       const gm = game.user.isGM;
-      const address = game.settings.get(MODULE, "relay")
+      let saved;
+      try { saved = savedConnection(); } catch { /* Allow recovery through the form. */ }
+      const address = (saved?.url ?? game.settings.get(MODULE, "relay"))
         .replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       const label = gm ? "GM relay key" : "Player token";
       const hint = gm
@@ -103,10 +155,12 @@ Hooks.once("init", () => {
         content: `<p>${hint}</p>
           <p>Protocol ${PROTOCOL} · <span data-call-notes-status role="status">${status}</span></p>
           <label>Relay URL <input type="url" name="relay" value="${address}" placeholder="https://relay.example.org"></label>
-          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"></label>
+          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"
+            placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
+          ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
           ${gm ? "" : filterForm()}`,
         buttons: [
-          { action: "save", label: "Connect", callback: (_, button) => register(button) },
+          { action: "save", label: "Save and connect", callback: (_, button) => register(button) },
           ...(gm ? [] : [{ action: "filters", label: "Save filters", callback: async (_, button) => {
             try {
               await saveFilters(button);
@@ -160,8 +214,8 @@ function stop(message = "Offline") {
 
 function restart() {
   stop();
-  failures = 0;
-  void connect(generation);
+  failures = rejections = 0;
+  return connect(generation);
 }
 
 const UPGRADE = "Relay protocol mismatch. Update the module and relay together.";
@@ -175,7 +229,6 @@ function waitForGM() {
 
 async function connect(version) {
   const gm = game.user.isGM;
-  if (gm && game.users.activeGM?.id !== game.user.id) return waitForGM();
   const fail = (message, delay = 0) => {
     if (version !== generation) return;
     stop(message);
@@ -187,15 +240,17 @@ async function connect(version) {
   };
   let token, url;
   try {
-    const saved = localStorage.getItem(key());
+    const saved = await restoreConnection();
+    if (version !== generation) return;
     if (!saved) return report("Offline. Enter the relay address and your key.");
-    ({ token, url } = JSON.parse(saved));
+    ({ token, url } = saved);
     if (!HEX.test(token) || endpoint(url) !== url) return fail("Invalid local registration. Register again.");
-    if (!gm && game.user.getFlag(MODULE, "verifier") !== await verifier(token)) {
+    if (!gm && await verifier(token) !== game.user.getFlag(MODULE, "verifier")) {
       return fail("Registration has changed. Paste the current player token.");
     }
   } catch { return fail("Cannot read local registration. Check browser storage and register again."); }
   if (version !== generation) return;
+  if (!game.users.activeGM || (gm && game.users.activeGM.id !== game.user.id)) return waitForGM();
   const backoff = Math.min(30, 2 ** (failures + 1));
   try {
     report("Requesting a relay ticket…");
@@ -215,14 +270,17 @@ async function connect(version) {
       case 403:
         if (gm) return fail("Registration rejected. Check the world ID and GM key.");
         // The active GM may still be syncing the player verifier.
-        return fail("Registration rejected. Check your token and world with the GM.", failures < 3 ? backoff : 0);
+        return fail("Waiting for player registration. Check your token and world with the GM.",
+          rejections++ < 3 ? Math.min(backoff, 8) : 0);
       case 409: return fail(DUPLICATE, backoff);
       case 426: return fail(UPGRADE);
       case 429: {
         const seconds = Number(response.headers.get("Retry-After"));
         return fail("Relay sign-in rate limited.", Math.max(backoff, Number.isSafeInteger(seconds) ? Math.min(86400, seconds) : 0));
       }
-      case 503: return fail(gm ? "The relay cannot reach Foundry. Check foundry_url."
+      case 503:
+        rejections = 0;
+        return fail(gm ? "The relay cannot reach Foundry. Check foundry_url."
                              : "Waiting for the GM to connect the relay.", backoff);
     }
     if (!response.ok) return fail(NETWORK, backoff);
@@ -245,7 +303,7 @@ async function connect(version) {
         if (data?.ready !== true) return fail(UPGRADE);
         clearTimeout(handshake);
         ready = true;
-        failures = 0;
+        failures = rejections = 0;
         ui.notifications.info("Call Notes relay connected.");
         if (gm) {
           roster();
@@ -284,9 +342,10 @@ function membershipChanged(user) {
   if (game.user.isGM) {
     if (game.users.activeGM?.id !== game.user.id) {
       if (!waitingForGM) waitForGM();
-    } else if (waitingForGM) restart();
+    } else if (waitingForGM) return restart();
     else roster();
   } else if (user.id === game.user.id && !user.getFlag(MODULE, "verifier")) stop();
+  else if (waitingForGM && game.users.activeGM) return restart();
 }
 
 Hooks.on("updateUser", (user, changed) => {
