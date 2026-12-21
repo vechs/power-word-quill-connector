@@ -1,10 +1,37 @@
-import { clean, project } from "./events.mjs";
+import { clean, enabled, Encounters, FILTERS, project } from "./events.mjs";
 
-const MODULE = "call-notes";
+const MODULE = "call-notes-connector";
+const PROTOCOL = 1;
 const HEX = /^[0-9a-f]{64}$/;
 
 const key = () => [MODULE, game.world.id, game.user.id, game.user.isGM ? "gm" : "player"].join(".");
-let socket, retry, listening = false, generation = 0, failures = 0;
+let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
+let status = "Offline", waitingForGM = false;
+
+function report(message) {
+  status = message;
+  const element = document.querySelector("[data-call-notes-status]");
+  if (element) element.textContent = message;
+}
+
+function filters() {
+  return game.settings.get(MODULE, "events");
+}
+
+function filterForm() {
+  const selected = filters();
+  const fields = Object.entries(FILTERS).map(([kind, label]) =>
+    `<label><input type="checkbox" name="event-${kind}" ${selected[kind] !== false ? "checked" : ""}> ${label}</label>`);
+  return `<fieldset><legend>Send public events</legend>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">${fields.join("")}</div>
+    <p>Save filters without re-entering your player token. Changes apply to new events only.</p></fieldset>`;
+}
+
+async function saveFilters(button) {
+  const selected = Object.fromEntries(Object.keys(FILTERS).map(kind =>
+    [kind, button.form.elements["event-" + kind].checked]));
+  await game.settings.set(MODULE, "events", selected);
+}
 
 function endpoint(input) {
   const url = new URL(input);
@@ -29,7 +56,10 @@ async function register(button) {
     // Only the public relay address is world-readable. Existing credentials
     // stay pinned to the URL that was confirmed when the key was entered.
     if (game.user.isGM) await game.settings.set(MODULE, "relay", url);
-    else await game.user.setFlag(MODULE, "verifier", await verifier(token));
+    else {
+      await saveFilters(button);
+      await game.user.setFlag(MODULE, "verifier", await verifier(token));
+    }
     localStorage.setItem(key(), JSON.stringify({ url, token }));
     restart();
   } catch {
@@ -52,6 +82,9 @@ Hooks.once("init", () => {
   game.settings.register(MODULE, "relay", {
     name: "Relay URL", scope: "world", config: false, type: String, default: ""
   });
+  game.settings.register(MODULE, "events", {
+    name: "Public events", scope: "user", config: false, type: Object, default: {}
+  });
   class Settings extends foundry.applications.api.DialogV2 {
     constructor() {
       const gm = game.user.isGM;
@@ -62,13 +95,23 @@ Hooks.once("init", () => {
         ? "Connect the relay once. Players register themselves automatically. The key stays in this browser for your world and GM account. Use a trusted, separate browser profile."
         : "Verify the relay address matches Call Notes, then paste your player token. This browser remembers it for your world and user. Only public events are shared while your recorder is connected.";
       super({
-        window: { title: "Call Notes" },
+        window: { title: "Call Notes Connector" },
+        position: { width: 520 },
         content: `<p>${hint}</p>
-          <p>Relay status · ${socket?.readyState === WebSocket.OPEN ? "Connected" : "Offline"}</p>
+          <p>Protocol ${PROTOCOL} · <span data-call-notes-status role="status">${status}</span></p>
           <label>Relay URL <input type="url" name="relay" value="${address}" placeholder="https://relay.example.org"></label>
-          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"></label>`,
+          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"></label>
+          ${gm ? "" : filterForm()}`,
         buttons: [
           { action: "save", label: "Connect", callback: (_, button) => register(button) },
+          ...(gm ? [] : [{ action: "filters", label: "Save filters", callback: async (_, button) => {
+            try {
+              await saveFilters(button);
+              ui.notifications.info("Call Notes filters saved.");
+            } catch {
+              ui.notifications.error("Could not save Call Notes filters. Check your Foundry permissions.");
+            }
+          } }]),
           { action: "forget", label: "Disconnect and forget", callback: unregister }
         ]
       });
@@ -76,12 +119,13 @@ Hooks.once("init", () => {
   }
   game.settings.registerMenu(MODULE, "connection", {
     name: "Call Notes", label: "Configure relay", restricted: false,
+    hint: "Check connection status and manage Call Notes registration.",
     icon: "fa-solid fa-link", type: Settings
   });
 });
 
 function roster() {
-  if (!game.user.isGM || socket?.readyState !== WebSocket.OPEN) return;
+  if (!game.user.isGM || !ready || socket?.readyState !== WebSocket.OPEN) return;
   const players = [];
   for (const u of game.users) {
     if (u.isGM || !u.active) continue;
@@ -96,12 +140,15 @@ function roster() {
   socket.send(JSON.stringify({ players }));
 }
 
-function stop() {
+function stop(message = "Offline") {
   generation++;
   clearTimeout(retry);
-  listening = false;
+  clearTimeout(handshake);
+  waitingForGM = ready = listening = false;
+  encounters = undefined;
   socket?.close();
   socket = undefined;
+  report(message);
 }
 
 function restart() {
@@ -110,61 +157,115 @@ function restart() {
   void connect(generation);
 }
 
+const UPGRADE = "Relay protocol mismatch. Update the module and relay together.";
+const NETWORK = "Cannot reach the relay. Check the HTTPS address, certificate, Foundry origin and proxy.";
+const DUPLICATE = "This account is already connected. Close the other Foundry tab.";
+
+function waitForGM() {
+  stop("Waiting for the active GM.");
+  waitingForGM = true;
+}
+
 async function connect(version) {
   const gm = game.user.isGM;
-  if (gm && game.users.activeGM?.id !== game.user.id) return;
-  const saved = localStorage.getItem(key());
-  if (!saved) return;
-  const later = () => {
+  if (gm && game.users.activeGM?.id !== game.user.id) return waitForGM();
+  const fail = (message, delay = 0) => {
     if (version !== generation) return;
-    listening = false;
-    if (!failures++) ui.notifications.warn("Call Notes relay offline. Check GM, registration and relay settings. Retrying.");
-    retry = setTimeout(() => connect(version), Math.min(30000, 1000 * 2 ** failures));
+    stop(message);
+    if (!delay) return ui.notifications.error("Call Notes · " + message);
+    report(message + " Retrying in " + delay + "s.");
+    if (failures++ === 0) ui.notifications.warn("Call Notes · " + status);
+    const next = generation;
+    retry = setTimeout(() => connect(next), delay * 1000);
   };
+  let token, url;
   try {
-    const { token, url } = JSON.parse(saved);
-    if (!HEX.test(token) || endpoint(url) !== url) throw Error();
-    if (!gm && game.user.getFlag(MODULE, "verifier") !== await verifier(token)) return;
+    const saved = localStorage.getItem(key());
+    if (!saved) return report("Offline. Enter the relay address and your key.");
+    ({ token, url } = JSON.parse(saved));
+    if (!HEX.test(token) || endpoint(url) !== url) return fail("Invalid local registration. Register again.");
+    if (!gm && game.user.getFlag(MODULE, "verifier") !== await verifier(token)) {
+      return fail("Registration has changed. Paste the current player token.");
+    }
+  } catch { return fail("Cannot read local registration. Check browser storage and register again."); }
+  if (version !== generation) return;
+  const backoff = Math.min(30, 2 ** (failures + 1));
+  try {
+    report("Requesting a relay ticket…");
     // Browsers cannot attach an Authorization header to WebSocket(). Use
     // authenticated HTTPS first, then consume a short-lived single-use ticket.
     const response = await fetch(url + "/v1/ticket", {
       method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
       referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ world: game.world.id, role: gm ? "gm" : "player", id: game.user.id })
+      body: JSON.stringify({ protocol: PROTOCOL, world: game.world.id, role: gm ? "gm" : "player", id: game.user.id })
     });
-    if (!response.ok) throw Error();
-    const { ticket } = await response.json();
     if (version !== generation) return;
+    const advertised = response.headers.get("X-Call-Notes-Protocol");
+    if (advertised !== null && advertised !== String(PROTOCOL)) return fail(UPGRADE);
+    switch (response.status) {
+      case 401:
+      case 403:
+        if (gm) return fail("Registration rejected. Check the world ID and GM key.");
+        // The active GM may still be syncing the player verifier.
+        return fail("Registration rejected. Check your token and world with the GM.", failures < 3 ? backoff : 0);
+      case 409: return fail(DUPLICATE, backoff);
+      case 426: return fail(UPGRADE);
+      case 429: {
+        const seconds = Number(response.headers.get("Retry-After"));
+        return fail("Relay sign-in rate limited.", Math.max(backoff, Number.isSafeInteger(seconds) ? Math.min(86400, seconds) : 0));
+      }
+      case 503: return fail(gm ? "The relay cannot reach Foundry. Check foundry_url."
+                             : "Waiting for the GM to connect the relay.", backoff);
+    }
+    if (!response.ok) return fail(NETWORK, backoff);
+    const { ticket, protocol } = await response.json();
+    if (version !== generation) return;
+    if (protocol !== PROTOCOL || !HEX.test(ticket)) return fail(UPGRADE);
+    report("Opening a secure WebSocket…");
     const ws = new WebSocket(url.replace(/^https:/, "wss:") + "/v1/module");
     socket = ws;
+    handshake = setTimeout(() => fail("Relay handshake timed out. Check WebSocket proxying.", backoff), 12000);
     ws.onopen = () => {
       if (version !== generation) return ws.close();
       ws.send(ticket);
-      if (gm) roster();
     };
     ws.onmessage = event => {
       if (version !== generation) return;
-      const data = JSON.parse(event.data);
-      if (data.ready === true) {
+      let data;
+      try { data = JSON.parse(event.data); } catch { return fail(UPGRADE); }
+      if (!ready) {
+        if (data?.ready !== true) return fail(UPGRADE);
+        clearTimeout(handshake);
+        ready = true;
         failures = 0;
         ui.notifications.info("Call Notes relay connected.");
+        if (gm) {
+          roster();
+          return report("Connected · syncing player registrations.");
+        }
       }
-      if (!gm) listening = data.listening === true;
+      if (gm || typeof data?.listening !== "boolean") return fail(UPGRADE);
+      if (!listening && data.listening) {
+        encounters = new Encounters();
+        observeCombat(game.combat, { baseline: true });
+      }
+      listening = data.listening;
+      report(listening ? "Connected · recorder subscribed." : "Connected · waiting for the recorder.");
     };
-    ws.onclose = later;
-  } catch { later(); }
+    ws.onclose = () => fail(ready ? "Relay connection lost." : "Relay handshake failed. Check WebSocket proxying.", backoff);
+  } catch { fail(NETWORK, backoff); }
 }
 
 Hooks.once("ready", restart);
-window.addEventListener("pagehide", stop);
+window.addEventListener("pagehide", () => stop());
 window.addEventListener("pageshow", event => { if (event.persisted) restart(); });
 for (const hook of ["updateUser", "userConnected", "deleteUser", "createUser"]) {
   Hooks.on(hook, user => {
     if (!game.ready) return;
     if (game.user.isGM) {
-      if (game.users.activeGM?.id !== game.user.id) stop();
-      else if (!socket || socket.readyState === WebSocket.CLOSED) restart();
+      if (game.users.activeGM?.id !== game.user.id) waitForGM();
+      else if (waitingForGM) restart();
       else roster();
     } else if (user.id === game.user.id && !user.getFlag(MODULE, "verifier")) stop();
   });
@@ -172,12 +273,33 @@ for (const hook of ["updateUser", "userConnected", "deleteUser", "createUser"]) 
 Hooks.on("updateActor", actor => {
   if (game.user.isGM && game.users.some(u => u.character?.id === actor.id)) roster();
 });
-Hooks.on("createChatMessage", message => {
+function publish(event) {
   if (!listening || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 65536) return;
+  if (event && enabled(event, filters())) socket.send(JSON.stringify(event));
+}
+
+Hooks.on("createChatMessage", message => {
+  if (!listening) return;
   try {
-    const event = project(game, message);
-    if (event) socket.send(JSON.stringify(event));
+    publish(project(game, message));
   } catch {
     // Unknown system data fails closed. Never log the underlying message.
   }
 });
+
+function observeCombat(combat, options) {
+  if (!listening && !options?.baseline) return;
+  try {
+    for (const event of encounters.observe(game, combat, options)) publish(event);
+  } catch {
+    // Unresolved player visibility must never produce a marker.
+  }
+}
+
+// combatStart runs only for the initiating client. Observe committed changes
+// on the player's client instead. Shared snapshots coalesce overlapping hooks.
+Hooks.on("combatTurnChange", combat => observeCombat(combat));
+Hooks.on("updateCombat", (combat, changed) => {
+  if ("round" in changed || "turn" in changed) observeCombat(combat);
+});
+Hooks.on("deleteCombat", combat => observeCombat(combat, { deleted: true }));

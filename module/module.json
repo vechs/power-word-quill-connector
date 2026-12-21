@@ -1,8 +1,8 @@
 {
   "id": "call-notes-connector",
   "title": "Call Notes Connector",
-  "description": "Publish public chat and roll events from your player view to a paired Call Notes recorder.",
-  "version": "0.1.0",
+  "description": "Publish public chat, rolls and PF2E encounter markers from your player view to a paired Call Notes recorder.",
+  "version": "0.2.0",
   "compatibility": {"minimum": "14", "verified": "14", "maximum": "14"},
   "authors": [{"name": "vechs"}],
   "esmodules": ["main.mjs"]

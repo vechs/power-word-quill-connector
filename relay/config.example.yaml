@@ -7,6 +7,15 @@ foundry_url: http://localhost:30000
 listen: 127.0.0.1
 port: 8080
 
+# Rolling 60-second limits shared by ticket requests and WebSocket upgrades.
+# Allow for groups connecting through the same proxy or NAT.
+auth_attempts_per_minute: 120
+auth_global_per_minute: 600
+# By default the TCP peer is the source. To count clients behind a reverse
+# proxy, list ONLY its actual peer IPs (e.g. ["127.0.0.1", "::1"]) and
+# ensure it sets X-Forwarded-For. The relay uses the last address only.
+trusted_proxies: []
+
 # For direct TLS, supply BOTH paths (relative to this file or absolute).
 # tls_certificate: fullchain.pem
 # tls_key: privkey.pem

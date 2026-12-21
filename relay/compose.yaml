@@ -1,0 +1,34 @@
+# Rootless Podman applies the UID mapping to this one container.
+x-podman:
+  in_pod: false
+
+services:
+  call-notes-relay:
+    build:
+      context: .
+      dockerfile: Containerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Match a private config file's owner. See README for rootless Podman.
+    user: "${RELAY_USER:-65532:65532}"
+    userns_mode: "${RELAY_USERNS:-}"
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /config/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: Z
+    # Existing Caddy on this host handles public HTTPS and WSS.
+    ports:
+      - "127.0.0.1:${RELAY_PORT:-8080}:8080"
+    healthcheck:
+      test: >-
+        python -I -B -c "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=2).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3

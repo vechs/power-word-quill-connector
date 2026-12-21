@@ -4,6 +4,8 @@ __pycache__/
 *.pem
 *.key
 config.yaml
+.env
 *.zip
 .DS_Store
 .relay-check.*/
+/module-release/

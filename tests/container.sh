@@ -81,20 +81,29 @@ async def check():
 
         async def connect(role, token):
             async with client.post(ticket, headers={"Origin": origin, **auth(token)},
-                                   json={"role": role, "id": role, "world": "table"}) as response:
+                                   json={"role": role, "id": role, "world": "table", "protocol": 1}) as response:
                 response.raise_for_status()
+                assert response.headers["X-Call-Notes-Protocol"] == "1"
                 value = await response.json()
+                assert value["protocol"] == 1
             ws = await client.ws_connect(socket + "module", origin=origin)
             await ws.send_str(value["ticket"])
             assert (await ws.receive_json(timeout=3))["ready"]
             return ws
 
         player = "b" * 64
+        try:
+            await client.ws_connect(socket + "events", headers=auth(player))
+        except aiohttp.WSServerHandshakeError as e:
+            assert e.status == 426 and e.headers["X-Call-Notes-Protocol"] == "1"
+        else:
+            raise AssertionError("missing protocol accepted")
         gm = await connect("gm", "a" * 64)
         verifier = hashlib.sha256(("cn-v1:table:player:" + player).encode()).hexdigest()
         await gm.send_json({"players": [{"id": "player", "name": "Player", "token": "", "verifier": verifier}]})
         publisher = await connect("player", player)
-        async with client.ws_connect(socket + "events", headers=auth(player)) as reader:
+        headers = {**auth(player), "X-Call-Notes-Protocol": "1"}
+        async with client.ws_connect(socket + "events", headers=headers) as reader:
             assert (await publisher.receive_json(timeout=3))["listening"]
             event = {"id": "message", "kind": "roll", "user": "Player", "text": "Roll · 13", "total": 13}
             await publisher.send_json(event)

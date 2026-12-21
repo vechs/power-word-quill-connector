@@ -6,12 +6,14 @@ import ssl
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
+from multidict import CIMultiDict
 
-from server import Config, World, application, valid_event
+from server import AuthLimits, Config, World, application, valid_event
 
 ORIGIN = "https://table.example.org"
 GM = "a" * 64
@@ -54,10 +56,40 @@ class Configuration(unittest.TestCase):
                      base + "tls_certificate: cert.pem", base + "tls_key: ''\ntls_certificate: ''",
                      base + "tls_certificate:\ntls_key:", base + "foundry_url: 123",
                      base + "port: 0", base + "world: other", base + "gm_secret: test",
+                     base + "trusted_proxies: '127.0.0.1'", base + "trusted_proxies: [0.0.0.0/0]",
+                     base + "trusted_proxies: [0.0.0.0]", base + "auth_global_per_minute: 0",
+                     base + "auth_attempts_per_minute: true",
                      base + f"  - world: game\n    gm_secret: '{SECOND_GM}'",
                      base + f"  - world: other\n    gm_secret: '{GM}'"]:
             with self.assertRaises((ValueError, TypeError)):
                 self.read(data)
+
+    def test_bounded_limits_and_expiry(self):
+        limits = AuthLimits(Config(ORIGIN, (World("a", GM),), auth_attempts_per_minute=2,
+                                   auth_global_per_minute=3))
+        limits.check("a", 10)
+        limits.check("a", 15)
+        with self.assertRaises(web.HTTPTooManyRequests) as e:
+            limits.check("a", 15.1)
+        self.assertEqual(e.exception.headers["Retry-After"], "55")
+        limits.check("b", 16)
+        with self.assertRaises(web.HTTPTooManyRequests):
+            limits.check("c", 20)
+        self.assertEqual(set(limits.sources), {"a", "b"})
+        limits.check("a", 70)
+        limits.check("c", 130)
+        self.assertEqual(set(limits.sources), {"c"})
+
+    def test_proxy_scope(self):
+        limits = AuthLimits(Config(ORIGIN, (World("a", GM),), trusted_proxies=("127.0.0.1",)))
+        request = SimpleNamespace(remote="127.0.0.1", headers=CIMultiDict())
+        request.headers.add("X-Forwarded-For", "203.0.113.1, 192.0.2.10")
+        self.assertEqual(limits.source(request), "192.0.2.10")
+        request.remote = "::1"
+        self.assertEqual(limits.source(request), "::1")
+        request.remote = "127.0.0.1"
+        request.headers.add("X-Forwarded-For", "192.0.2.11")
+        self.assertEqual(limits.source(request), "127.0.0.1")
 
 
 class Session(unittest.IsolatedAsyncioTestCase):
@@ -85,7 +117,8 @@ class Session(unittest.IsolatedAsyncioTestCase):
         await mock.start_server()
         self.addAsyncCleanup(mock.close)
         config = Config(ORIGIN, (World("game", GM), World("table", SECOND_GM)),
-                        foundry_url=str(mock.make_url("/")), tls_certificate="cert.pem", tls_key="key.pem")
+                        foundry_url=str(mock.make_url("/")), tls_certificate="cert.pem", tls_key="key.pem",
+                        auth_attempts_per_minute=40)
         server = TestServer(application(config))
         await server.start_server(ssl=config.tls_context(self.cert.parent))
         self.client = TestClient(server, connector=aiohttp.TCPConnector(ssl=self.client_context))
@@ -94,10 +127,13 @@ class Session(unittest.IsolatedAsyncioTestCase):
 
     async def ticket(self, role, user, secret, status=200, world="game", origin=ORIGIN):
         response = await self.client.post("/v1/ticket", headers={"Origin": origin, **bearer(secret)},
-                                          json={"role": role, "id": user, "world": world})
+                                          json={"role": role, "id": user, "world": world, "protocol": 1})
         self.assertEqual(response.status, status)
+        self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), ORIGIN if origin == ORIGIN else None)
         if status == 200:
-            return (await response.json())["ticket"]
+            body = await response.json()
+            self.assertEqual(body["protocol"], 1)
+            return body["ticket"]
         await response.read()
 
     async def connect(self, ticket):
@@ -114,29 +150,67 @@ class Session(unittest.IsolatedAsyncioTestCase):
         # Browser socket responds to the ping in the server event loop.
         return gm
 
-    async def desktop(self, token, status=101):
+    async def desktop(self, token, status=101, protocol="1"):
+        headers = bearer(token)
+        if protocol is not None:
+            headers["X-Call-Notes-Protocol"] = protocol
         if status == 101:
-            reader = await self.client.ws_connect("/v1/events", headers=bearer(token))
+            reader = await self.client.ws_connect("/v1/events", headers=headers)
             self.addAsyncCleanup(reader.close)
             return reader
         with self.assertRaises(aiohttp.WSServerHandshakeError) as e:
-            await self.client.ws_connect("/v1/events", headers=bearer(token))
+            await self.client.ws_connect("/v1/events", headers=headers)
         self.assertEqual(e.exception.status, status)
+        self.assertEqual(e.exception.headers["X-Call-Notes-Protocol"], "1")
 
     async def test_authentication(self):
-        await self.desktop(ONE, 403)
+        await self.desktop(ONE, 503)
+        await self.desktop("bad", 401)
+        await self.ticket("player", "a", ONE, 503)
         await self.ticket("gm", "gm", GM, 403, world="other")
         await self.ticket("gm", "gm", GM, 403, origin="https://other.example.org")
         await self.ticket("gm", "gm", ONE, 403)
         await self.roster()
+        await self.ticket("gm", "gm", GM, 409)
         await self.desktop("d" * 64, 403)
         await self.ticket("player", "a", TWO, 403)
         await self.desktop(member("a", ONE)["verifier"], 403)
         ticket = await self.ticket("player", "a", ONE)
         first = await self.connect(ticket)
         self.assertFalse((await first.receive_json(timeout=2))["listening"])
+        await self.ticket("player", "a", ONE, 409)
         replay = await self.connect(ticket)
         self.assertEqual((await replay.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_protocol_negotiation(self):
+        body = {"role": "gm", "id": "gm", "world": "game"}
+        for fields in ({}, {"protocol": 2}, {"protocol": True}, {"protocol": "1"}):
+            async with self.client.post("/v1/ticket", headers={"Origin": ORIGIN, **bearer(GM)},
+                                        json={**body, **fields}) as response:
+                self.assertEqual(response.status, 426)
+                self.assertEqual(response.headers["X-Call-Notes-Protocol"], "1")
+                self.assertEqual(response.headers["Access-Control-Allow-Origin"], ORIGIN)
+        await self.desktop(ONE, 426, None)
+        await self.desktop(ONE, 426, "2")
+
+    async def test_shared_auth_budget(self):
+        # Different untrusted forwarded IPs never select a different budget.
+        for i in range(40):
+            async with self.client.post("/v1/ticket", headers={
+                "Origin": ORIGIN, "X-Forwarded-For": f"192.0.2.{i}"
+            }) as response:
+                self.assertEqual(response.status, 401)
+        async with self.client.post("/v1/ticket", headers={"Origin": ORIGIN}) as response:
+            self.assertEqual(response.status, 429)
+            self.assertIn(int(response.headers["Retry-After"]), range(1, 61))
+            self.assertEqual(response.headers["Access-Control-Allow-Origin"], ORIGIN)
+            self.assertIn("Retry-After", response.headers["Access-Control-Expose-Headers"])
+        await self.desktop(ONE, 429)
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as e:
+            await self.client.ws_connect("/v1/module", origin=ORIGIN)
+        self.assertEqual(e.exception.status, 429)
+        async with self.client.options("/v1/ticket", headers={"Origin": ORIGIN}) as response:
+            self.assertEqual(response.status, 204)
 
     async def test_routing_and_revocation(self):
         gm = await self.roster()
@@ -151,6 +225,9 @@ class Session(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await publisher_b.receive_json(timeout=2))["listening"])
         await publisher_a.send_json(EVENT)
         self.assertEqual(await reader_a.receive_json(timeout=2), EVENT)
+        marker = {"id": "round1", "kind": "round", "user": "Encounter", "text": "Round 1"}
+        await publisher_a.send_json(marker)
+        self.assertEqual(await reader_a.receive_json(timeout=2), marker)
         await publisher_b.send_json({**EVENT, "id": "roll2"})
         self.assertEqual((await reader_b.receive_json(timeout=2))["id"], "roll2")
         await gm.send_json({"players": [member("b", TWO)]})
@@ -160,7 +237,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         await gm.close()
         for ws in (reader_b, publisher_b):
             self.assertEqual((await ws.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
-        await self.desktop(TWO, 403)
+        await self.desktop(TWO, 503)
 
     async def test_separate_worlds_same_user_id(self):
         first = await self.roster()
@@ -195,7 +272,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
 
     async def test_module_disconnect(self):
         await self.roster()
-        await self.desktop(ONE, 503)
+        await self.desktop(ONE, 502)
         publisher = await self.connect(await self.ticket("player", "a", ONE))
         await publisher.receive_json(timeout=2)
         reader = await self.desktop(ONE)
@@ -204,11 +281,11 @@ class Session(unittest.IsolatedAsyncioTestCase):
 
     async def test_rotate(self):
         gm = await self.roster()
+        old = await self.ticket("player", "a", ONE)
         publisher = await self.connect(await self.ticket("player", "a", ONE))
         await publisher.receive_json(timeout=2)
         reader = await self.desktop(ONE)
         self.assertTrue((await publisher.receive_json(timeout=2))["listening"])
-        old = await self.ticket("player", "a", ONE)
         fresh = "e" * 64
         await gm.send_json({"players": [member("a", fresh)]})
         self.assertEqual((await reader.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
@@ -229,6 +306,20 @@ class Session(unittest.IsolatedAsyncioTestCase):
                       {"text": "line\nbreak"}, {"text": "<b>secret</b>"}, {"total": True},
                       {"text": "a" * 1001}, {"id": ""}, {"token": " "}, {"kind": "chat"}]:
             self.assertFalse(valid_event({**EVENT, **patch}))
+
+    def test_markers(self):
+        for kind, text in [("encounter_start", "Encounter started"), ("encounter_end", "Encounter ended"),
+                           ("round", "Round 99999")]:
+            event = {"id": "m", "user": "Encounter", "kind": kind, "text": text}
+            self.assertTrue(valid_event(event))
+            for patch in [{"total": 1}, {"token": "Hidden"}, {"user": "GM"}, {"text": "Round 0"},
+                          {"text": "Round 100000"}, {"text": "Round 1 extra"}]:
+                self.assertFalse(valid_event({**event, **patch}))
+        turn = {"id": "turn1", "user": "Archie", "kind": "turn", "text": "Player turn"}
+        self.assertTrue(valid_event(turn))
+        self.assertTrue(valid_event({**turn, "token": "Kelemvor"}))
+        self.assertFalse(valid_event({**turn, "text": "Turn 2"}))
+        self.assertFalse(valid_event({**turn, "total": 1}))
 
 
 if __name__ == "__main__":

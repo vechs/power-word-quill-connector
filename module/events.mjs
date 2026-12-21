@@ -6,6 +6,21 @@ const LABELS = {
   healing: "Healing", action: "Action", hero_point: "Reroll with Hero Point"
 };
 
+export const FILTERS = { chat: "Public chat", ...LABELS, encounter: "PF2E encounter markers" };
+
+export function enabled(event, filters) {
+  const category = ["encounter_start", "round", "turn", "encounter_end"].includes(event.kind)
+    ? "encounter" : event.kind;
+  return Object.hasOwn(FILTERS, category) && filters[category] !== false;
+}
+
+function publicName(token) {
+  const always = globalThis.CONST?.TOKEN_DISPLAY_MODES?.ALWAYS;
+  if (token.playersCanSeeName === true || (always !== undefined && token.displayName === always)) {
+    return clean(token.name, 100);
+  }
+}
+
 export function clean(value, limit) {
   if (typeof value !== "string") return "";
   const text = value.replace(/\s+/gu, " ").trim();
@@ -70,10 +85,8 @@ export function project(game, message) {
     if (!actor || (speaker.actor && actor.id !== speaker.actor)) return null;
     // An assigned player character's name is eligible. Never use speaker
     // aliases, hidden token names or the names of GM-controlled creatures.
-    const always = globalThis.CONST?.TOKEN_DISPLAY_MODES?.ALWAYS;
-    if (sender.character?.id === actor.id && (token.playersCanSeeName === true ||
-        (always !== undefined && token.displayName === always))) {
-      const name = clean(token.name, 100);
+    if (sender.character?.id === actor.id) {
+      const name = publicName(token);
       if (name) event.token = name;
     }
   } else if (speaker.actor) {
@@ -107,4 +120,58 @@ export function project(game, message) {
     text += " · " + totals.join(", ");
   }
   return { ...event, kind, text };
+}
+
+function visibleCharacter(member) {
+  return member?.visible === true && member.hidden === false && member.token?.hidden === false
+    && member.actor?.type === "character" && member.actor.hasPlayerOwner === true
+    && member.actor.id && member.actor.id === member.token.actor?.id;
+}
+
+// Keep references only in this browser. A marker has a fresh local ID so
+// neither the combat ID nor gaps in the initiative order leave the table.
+export class Encounters {
+  #combat;
+  #round;
+  #turn;
+
+  observe(game, combat, { deleted = false, baseline = false } = {}) {
+    const events = [];
+    if (game.system.id !== "pf2e" || game.user.isGM !== false || !game.user.active || !combat) return events;
+    if (deleted ? combat !== this.#combat : combat !== game.combat) return events;
+    const same = combat === this.#combat;
+    const previous = same ? this.#round : 0;
+    const previousTurn = same ? this.#turn : null;
+    const round = deleted ? 0 : combat.round;
+    const eligible = combat.visible === true && combat.active === true
+      && Number.isInteger(round) && round >= 0 && round <= 99999
+      && combat.combatants.some(visibleCharacter);
+    const turn = visibleCharacter(combat.combatant) ? combat.combatant : null;
+    this.#combat = eligible && !deleted ? combat : null;
+    this.#round = round;
+    this.#turn = turn;
+    if (!eligible || baseline) return events;
+
+    const marker = (kind, text, user = "Encounter") => {
+      const event = { id: crypto.randomUUID(), kind, user, text };
+      events.push(event);
+      return event;
+    };
+    if (!round) {
+      if (previous > 0) marker("encounter_end", "Encounter ended");
+      return events;
+    }
+    if (!previous && round === 1) marker("encounter_start", "Encounter started");
+    if (previous !== round) marker("round", `Round ${round}`);
+    if (turn && (turn !== previousTurn || previous !== round)) {
+      const players = game.users.filter(u => u.isGM === false && u.character?.id === turn.actor.id);
+      const name = players.length === 1 && clean(players[0].name, 100);
+      if (name) {
+        const event = marker("turn", "Player turn", name);
+        const token = publicName(turn.token);
+        if (token) event.token = token;
+      }
+    }
+    return events;
+  }
 }

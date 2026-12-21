@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { FILTERS } from "../module/events.mjs";
 
 test("registration uses a scoped verifier and never broadcasts the player or GM key", async () => {
   const hooks = {};
@@ -11,10 +12,11 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   const relay = "https://relay.example.org";
   const playerKey = "a".repeat(64);
   const gmKey = "b".repeat(64);
-  let menu, verifier, worldURL = "";
+  const ticket = "c".repeat(64);
+  let menu, verifier, worldURL = "", filters = {};
   const player = {
     name: "User", id: "player", isGM: false, active: true,
-    character: { name: "Hero", hasPlayerOwner: true, type: "character" },
+    character: { id: "player-character", name: "Hero", hasPlayerOwner: true, type: "character" },
     setFlag: async (_, key, value) => { verifier = value; },
     getFlag: () => verifier
   };
@@ -23,16 +25,21 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   const saveHook = (name, callback) => { hooks[name] = callback; };
   Object.assign(globalThis, {
     game: { user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
-            settings: { register: (_, key, options) => { assert.equal(options.scope, "world"); },
-              get: () => worldURL, set: async (_, key, value) => { worldURL = value; },
+            settings: { register: (module, key, options) => {
+                assert.equal(module, "call-notes-connector");
+                assert.equal(options.scope, key === "relay" ? "world" : "user");
+              },
+              get: (_, key) => key === "relay" ? worldURL : filters,
+              set: async (_, key, value) => { if (key === "relay") worldURL = value; else filters = value; },
               registerMenu: (_, key, options) => { menu = options.type; } } },
     Hooks: { once: saveHook, on: saveHook },
     ui: { notifications: { info() {}, error: assert.fail, warn: assert.fail } },
     foundry: { applications: { api: { DialogV2: class { constructor(options) { this.opts = options; } } } } },
     window: { addEventListener: saveHook },
+    document: { querySelector: () => null },
     fetch: async (url, options) => {
       posted.push({ url, options });
-      return { ok: true, json: async () => ({ ticket: "one-time-ticket" }) };
+      return { ok: true, headers: new Headers({ "X-Call-Notes-Protocol": "1" }), json: async () => ({ ticket, protocol: 1 }) };
     },
     WebSocket: class {
       static OPEN = 1;
@@ -48,18 +55,20 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   });
   await import("../module/main.mjs");
   hooks.init();
+  const checkboxes = Object.fromEntries(Object.keys(FILTERS).map(kind => ["event-" + kind, { checked: true }]));
   async function register(key) {
     const button = new menu().opts.buttons[0];
-    const form = { elements: { relay: { value: relay }, secret: { value: key } } };
+    const form = { elements: { relay: { value: relay }, secret: { value: key }, ...checkboxes } };
     await button.callback(null, { form });
     for (let i = 0; i < 100 && sockets.length < settings.size; i++) await setImmediate();
     assert.equal(posted.at(-1).options.headers.Authorization, "Bearer " + key);
+    assert.equal(JSON.parse(posted.at(-1).options.body).protocol, 1);
     assert.equal(posted.at(-1).url, relay + "/v1/ticket");
     sockets.at(-1).onopen();
   }
   await register(playerKey);
   assert.equal(verifier, createHash("sha256").update("cn-v1:table:player:" + playerKey).digest("hex"));
-  assert.deepEqual(sockets[0].sent, ["one-time-ticket"]);
+  assert.deepEqual(sockets[0].sent, [ticket]);
   const message = { id: "chat1", author: player, content: "Hello", visible: true,
     isContentVisible: true, blind: false, whisper: [], rolls: [], isRoll: false };
   hooks.createChatMessage(message);
@@ -70,11 +79,31 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.equal(sockets[0].sent.length, 1);
   hooks.createChatMessage(message);
   assert.deepEqual(JSON.parse(sockets[0].sent[1]), { id: "chat1", user: "User", kind: "chat", text: "Hello" });
+  const dialog = new menu().opts;
+  assert.match(dialog.content, /recorder subscribed/);
+  const save = dialog.buttons.find(b => b.action === "filters");
+  checkboxes["event-chat"].checked = false;
+  await save.callback(null, { form: { elements: checkboxes } });
+  assert.equal(posted.length, 1);
+  hooks.createChatMessage({ ...message, id: "filtered" });
+  assert.equal(sockets[0].sent.length, 2);
+  const turn = { hidden: false, visible: true, actor: player.character, token: { hidden: false, actor: player.character } };
+  game.combat = { active: true, visible: true, round: 1, combatant: turn, combatants: [turn] };
+  hooks.updateCombat(game.combat, { round: 1 });
+  hooks.combatTurnChange(game.combat);
+  assert.deepEqual(sockets[0].sent.slice(2).map(s => JSON.parse(s).kind), ["encounter_start", "round", "turn"]);
+  checkboxes["event-encounter"].checked = false;
+  await save.callback(null, { form: { elements: checkboxes } });
+  game.combat.round++;
+  hooks.combatTurnChange(game.combat);
+  hooks.deleteCombat(game.combat);
+  assert.equal(sockets[0].sent.length, 5);
   sockets[0].onmessage({ data: JSON.stringify({ listening: false }) });
   hooks.createChatMessage(message);
-  assert.equal(sockets[0].sent.length, 2);
+  assert.equal(sockets[0].sent.length, 5);
   game.user = gm;
   await register(gmKey);
+  sockets[1].onmessage({ data: JSON.stringify({ ready: true }) });
   assert.equal(worldURL, relay);
   assert.ok(new menu().opts.content.includes(relay));
   const messages = sockets[1].sent;
@@ -84,4 +113,19 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   player.active = false;
   hooks.userConnected(player, false);
   assert.deepEqual(JSON.parse(messages[2]), { players: [] });
+
+  const errors = [];
+  ui.notifications.error = ui.notifications.warn = message => errors.push(message);
+  for (const [code, phrase] of [[403, /GM key/], [409, /already connected/], [429, /Retrying in 42s/],
+                                [503, /foundry_url/], [426, /protocol mismatch/], [200, /protocol mismatch/]]) {
+    globalThis.fetch = async () => ({ status: code, headers: new Headers({ "Retry-After": "42" }),
+      ok: code === 200, json: async () => ({ ticket, protocol: 42 }) });
+    hooks.ready();
+    await setImmediate();
+    hooks.pagehide();
+    const diagnostic = errors.pop();
+    assert.match(diagnostic, phrase);
+    assert.ok(!diagnostic.includes(gmKey));
+    assert.equal(sockets.length, 2);
+  }
 });
