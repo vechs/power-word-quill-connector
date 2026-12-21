@@ -1,0 +1,62 @@
+name: Relay container
+
+on:
+  pull_request:
+    paths:
+      - 'relay/**'
+      - 'tests/relay-image.sh'
+      - '.github/workflows/relay-image.yml'
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    paths:
+      - 'relay/**'
+      - 'tests/relay-image.sh'
+      - '.github/workflows/relay-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sh tests/relay-image.sh
+
+  publish:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sh tests/relay-image.sh
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested Linux AMD64 image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/call-notes-relay"
+          tag=latest
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          docker tag call-notes-relay:test "$image:sha-$GITHUB_SHA"
+          docker tag call-notes-relay:test "$image:$tag"
+          docker push "$image:sha-$GITHUB_SHA"
+          docker push "$image:$tag"
+          echo "Published $image:$tag and $image:sha-$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

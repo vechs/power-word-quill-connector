@@ -30,29 +30,43 @@ worlds:
 - `foundry_url` must be reachable **from the relay**. Use the Foundry service name on a shared container network, a reachable host address such as `host.containers.internal` on Podman, or `http://localhost:30000` when sharing Foundry's network namespace. Inside a standalone container, localhost refers to the container itself. The relay checks reachability once when a GM authenticates. It sends no credentials or cookies, follows no redirects and never polls for events.
 - Each `world` is a Foundry world ID (`game.world.id`). World IDs and GM keys must be unique. Keep only the entries you need. The old top-level `world` and `gm_secret` pair still works in place of `worlds`. Restart the relay after editing the configuration.
 
+## Get the relay from GitHub Container Registry
+
+The [Relay container workflow](https://github.com/vechs/call-notes-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64. The image contains the relay and its dependencies. Supply the private configuration at runtime.
+
+- Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
+- A Git tag such as `v0.2.0` publishes the corresponding image tag and leaves `latest` unchanged. Every publish also writes `sha-<full Git commit ID>`. For a fixed deployment use an image digest.
+- Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
+
+[GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
+
 ## Run with Compose and existing Caddy
 
-The [Compose file](relay/compose.yaml) builds just the relay. It mounts `relay/config.yaml` read-only, restarts the relay unless stopped and checks that the listener accepts connections. The health check works with no GM online. Keep `port: 8080` in the config and omit both TLS paths. Leave certificates and the public HTTPS endpoint with Caddy.
+The [Compose file](relay/compose.yaml) defaults to the published relay. It mounts `relay/config.yaml` read-only, restarts the relay unless stopped and checks that the listener accepts connections. The health check works with no GM online. Keep `port: 8080` in the config and omit both TLS paths. Leave certificates and the public HTTPS endpoint with Caddy.
 
 Create and edit the config above **before** starting Compose. Set `foundry_url` to a reachable address from the container. For Foundry on the host, try `http://host.containers.internal:30000` with Podman or `http://host.docker.internal:30000` with Docker. On Linux Docker you may need [an extra host mapping](https://docs.docker.com/compose/how-tos/networking/#custom-dns-with-extra_hosts) under `call-notes-relay`. Foundry must accept connections on that private interface.
 
-From `relay/`, use the command pair for your runtime. Both examples assume the current non-root user owns the private config file. Save the corresponding variable in `relay/.env` for subsequent deployments if desired.
+From `relay/`, use the commands for your runtime. Both examples assume the current non-root user owns the private config file. Save the corresponding variable in `relay/.env` for subsequent deployments if desired.
 
 **Rootless Podman Compose**
 
 ```sh
 export RELAY_USERNS=keep-id:uid=65532,gid=65532
-podman compose up -d --build
+podman compose pull
+podman compose up -d --no-build
 ```
 
 **Docker Compose on Linux**
 
 ```sh
 export RELAY_USER="$(id -u):$(id -g)"
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 ```
 
 Set only the variable for your runtime. In `.env` use literal values such as `RELAY_USER=1000:1000`. The image defaults to UID and GID 65532. The configuration and `.env` are excluded from the build context and distribution ZIP.
+
+To pin a release, set `RELAY_IMAGE=ghcr.io/vechs/call-notes-relay@sha256:<digest>` in `relay/.env`. For a local build, set `RELAY_IMAGE=localhost/call-notes-relay:local` and run `podman compose up -d --build` or `docker compose up -d --build` from the source tree or extracted ZIP. Skip the pull for local builds.
 
 - **Host Caddy** — use the [Caddyfile below](#https-and-websockets). Only `127.0.0.1:8080` is published. To use another host port, set `RELAY_PORT` before starting Compose and update the Caddy upstream to match.
 - **Containerized Caddy** — remove the `ports` block and add the following top-level block to `compose.yaml`, replacing `caddy_private` with the [existing private network](https://docs.docker.com/compose/how-tos/networking/) shared with Caddy. Use `reverse_proxy call-notes-relay:8080` in Caddy. If Foundry also shares that network, use its service name for `foundry_url`.
@@ -193,6 +207,6 @@ PF2E cards use a short category label, including attacks, damage, saves, initiat
 
 ## Checks
 
-From the source checkout run `python3 tests/test_package.py` for the install layouts, `node --test tests/*.test.mjs` using Node 22+ and `.venv/bin/python relay/test_server.py` with OpenSSL available. Tests use simulated Foundry documents, temporary local TLS credentials and loopback sockets. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
+From the source checkout run `python3 tests/test_package.py` for the install layouts, `node --test tests/*.test.mjs` using Node 22+ and `.venv/bin/python relay/test_server.py` with OpenSSL available. Tests use simulated Foundry documents, temporary local TLS credentials and loopback sockets. Run `sh tests/relay-image.sh` from the source checkout for the same Docker image tests used in CI. For Podman set `CONTAINER_ENGINE=podman`. The tests require an AMD64 host or AMD64 emulation. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
 
 Before deployment exercise a real v14 table with separate browser profiles. Confirm public chat, a normal roll and a Hero Point reroll arrive once. Check that a whisper, a blind result and a hidden NPC roll never arrive. Disconnect the GM, rotate a player's token and check that the previous credential is refused.

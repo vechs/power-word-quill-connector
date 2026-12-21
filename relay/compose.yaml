@@ -4,6 +4,7 @@ x-podman:
 
 services:
   call-notes-relay:
+    image: "${RELAY_IMAGE:-ghcr.io/vechs/call-notes-relay:latest}"
     build:
       context: .
       dockerfile: Containerfile
