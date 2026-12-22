@@ -64,6 +64,6 @@ jobs:
           test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "PW: Quill (Connector) $version" \
-            --notes "Install or update PW: Quill (Connector) for Foundry VTT 14 using the [stable manifest]($manifest). Use the relay URL separately when pairing your recorder." \
-            module-release/module.json "module-release/call-notes-connector-$version.zip"
+            --notes "Install PW: Quill (Connector) for Foundry VTT 14 using the [stable manifest]($manifest). Upgrading from v0.2.3 or earlier? Disable the previous module, install the new module ID, enable it in your world and pair the GM and players once. Existing desktop campaign tokens still work." \
+            module-release/module.json "module-release/power-word-quill-connector-$version.zip"
           echo "Foundry manifest URL: $manifest" >> "$GITHUB_STEP_SUMMARY"

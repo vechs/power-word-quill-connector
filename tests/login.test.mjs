@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
-const moduleId = "call-notes-connector";
+const moduleId = "power-word-quill-connector";
 const url = "https://relay.example.org";
 const token = "a".repeat(64);
 const gmKey = "b".repeat(64);

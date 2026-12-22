@@ -4,7 +4,7 @@ Read [README.md](README.md) for installation, pairing and operations. This repos
 
 ## Browser module
 
-- Keep the module ID and storage namespace `call-notes-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.
+- Keep the module ID and storage namespace `power-word-quill-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.
 - The public relay address is a world setting. Store only the scoped player verifier on the User document. Keep the GM secret in the relay config and GM browser. Revocation and token rotation must invalidate old registrations. Keep authentication data out of URLs, logs, chat and release assets.
 - On world login, only the active GM sends the roster. Send a fresh snapshot per connection, skip unrelated changes and duplicate snapshots, and propagate disconnects and revocations immediately. Let a player arrive first. Keep waiting for the GM separate from bounded retries while the roster syncs.
 - Publish only from the player's browser while the recorder is subscribed. Keep the visibility checks and public field allowlist in `module/events.mjs`. Exclude private chat, blind results, GM-only rolls, hidden combatants, creature statistics, raw HTML, formulas and targets. Use explicit PF2E flags for Hero Point rerolls.
@@ -18,7 +18,7 @@ Read [README.md](README.md) for installation, pairing and operations. This repos
 
 ## Checks and releases
 
-Use `vechs/power-word-quill-connector` for GitHub links and image source labels. The Foundry module ID remains `call-notes-connector` and the image stays at `ghcr.io/vechs/call-notes-relay`. Before tagging, confirm the manifest URL matches the current repository’s `releases/latest/download/module.json` exactly.
+Use `vechs/power-word-quill-connector` for GitHub links and image source labels. From v0.2.4 the Foundry module ID is `power-word-quill-connector`. Earlier installations need a one-time reinstall and pairing. The image stays at `ghcr.io/vechs/call-notes-relay`. Before tagging, confirm the manifest URL matches the current repository’s `releases/latest/download/module.json` exactly.
 
 From this checkout, use Node 22+, Python with the relay dependencies, OpenSSL and temporary loopback sockets. Use synthetic credentials and fixtures.
 
@@ -32,4 +32,4 @@ When nested, run `FoundryVTT/.venv/bin/python Tests/Foundry/relay.py` from the P
 
 Use `python3 package.py` for manual ZIPs. Keep the manual enclosing folder separate from the URL installer's root-level manifest. Publish only the matching manifest and versioned installer per the [release procedure](README.md#publish-a-new-version). Never package private configuration, credentials, certificates or virtual environments.
 
-Version tags trigger the module release and versioned GHCR image. The relay workflow tests native Linux AMD64 and ARM64. Keep `latest` on the main-branch image workflow. After an authorized release, verify the stable manifest, downloadable ZIP contents and both image architectures against the tagged commit.
+Version tags trigger the module release and versioned GHCR image. The relay workflow tests native Linux AMD64 and ARM64. Keep `latest` on the main-branch image workflow. Let the main publish finish before tagging. Serialize publishing per commit, promote an existing two-platform index on tag pushes and bound retries for registry failures. After an authorized release, verify the stable manifest, downloadable ZIP contents and both image architectures against the tagged commit.

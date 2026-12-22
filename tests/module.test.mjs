@@ -27,7 +27,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   Object.assign(globalThis, {
     game: { user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
             settings: { register: (module, key, options) => {
-                assert.equal(module, "call-notes-connector");
+                assert.equal(module, "power-word-quill-connector");
                 assert.equal(options.scope, key === "relay" ? "world" : key === "events" ? "user" : "client");
                 assert.equal(options.config, false);
                 if (key === "events") onFilters = options.onChange;
@@ -151,10 +151,10 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   hooks.updateActor(player.character, { "prototypeToken.name": "Mira" });
   assert.equal(JSON.parse(messages[4]).players[0].token, "Mira");
   verifier = undefined;
-  hooks.updateUser(player, { flags: { "call-notes-connector": { "-=verifier": null } } });
+  hooks.updateUser(player, { flags: { "power-word-quill-connector": { "-=verifier": null } } });
   assert.deepEqual(JSON.parse(messages[5]), { players: [] });
   verifier = "d".repeat(64);
-  hooks.updateUser(player, { "flags.call-notes-connector.verifier": verifier });
+  hooks.updateUser(player, { "flags.power-word-quill-connector.verifier": verifier });
   assert.equal(JSON.parse(messages[6]).players[0].verifier, verifier);
 
   const errors = [];

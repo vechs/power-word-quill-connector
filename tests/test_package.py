@@ -25,9 +25,9 @@ class Package(unittest.TestCase):
             data = (release / "module.json").read_bytes()
             metadata = json.loads(data)
             repo = "https://github.com/vechs/power-word-quill-connector"
-            archive = f"call-notes-connector-{version}.zip"
+            archive = f"power-word-quill-connector-{version}.zip"
             self.assertEqual(metadata["title"], "PW: Quill (Connector)")
-            self.assertEqual(metadata["id"], "call-notes-connector")
+            self.assertEqual(metadata["id"], "power-word-quill-connector")
             self.assertEqual(metadata["url"], repo)
             self.assertEqual(metadata["version"], version)
             self.assertEqual(metadata["manifest"], f"{repo}/releases/latest/download/module.json")
@@ -46,17 +46,17 @@ class Package(unittest.TestCase):
             package.build(root, base)
             public = root / "module-release"
             manifest = json.loads((public / "module.json").read_bytes())
-            self.assertEqual(manifest["id"], "call-notes-connector")
+            self.assertEqual(manifest["id"], "power-word-quill-connector")
             self.assertEqual(manifest["manifest"], base + "/module.json")
-            archive = f"call-notes-connector-{manifest['version']}.zip"
+            archive = f"power-word-quill-connector-{manifest['version']}.zip"
             self.assertEqual(manifest["download"], base + "/" + archive)
             self.assertEqual({p.name for p in public.iterdir()}, {"module.json", archive})
-            with ZipFile(public / archive) as release, ZipFile(root / "call-notes-connector.zip") as manual:
+            with ZipFile(public / archive) as release, ZipFile(root / "power-word-quill-connector.zip") as manual:
                 self.assertEqual(set(release.namelist()), {"module.json", "events.mjs", "main.mjs"})
                 self.assertEqual(json.loads(release.read("module.json")), manifest)
-                self.assertEqual(set(manual.namelist()), {"call-notes-connector/" + name for name in release.namelist()})
+                self.assertEqual(set(manual.namelist()), {"power-word-quill-connector/" + name for name in release.namelist()})
                 for name in manifest["esmodules"]:
-                    self.assertEqual(release.read(name), manual.read("call-notes-connector/" + name))
+                    self.assertEqual(release.read(name), manual.read("power-word-quill-connector/" + name))
             with ZipFile(root / "call-notes-relay.zip") as relay:
                 self.assertFalse(any(Path(name).name in (".env", "config.yaml") for name in relay.namelist()))
 

@@ -1,6 +1,6 @@
 import { clean, Encounters, FILTERS, project } from "./events.mjs";
 
-const MODULE = "call-notes-connector";
+const MODULE = "power-word-quill-connector";
 const PROTOCOL = 1;
 const HEX = /^[0-9a-f]{64}$/;
 

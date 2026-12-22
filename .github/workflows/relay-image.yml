@@ -54,6 +54,10 @@ jobs:
 
   publish:
     needs: test
+    # Branch and tag pushes for the same commit share the revision tags.
+    concurrency:
+      group: relay-publish-${{ github.sha }}
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -70,21 +74,40 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the two tested images under shared tags
+      - name: Publish the tested Linux images
+        shell: bash
         run: |
+          set -euo pipefail
+          retry_upload() {
+            local delay
+            for delay in 5 15; do
+              if "$@"; then return 0; fi
+              echo "::warning::Registry upload failed. Retrying in ${delay}s."
+              sleep "$delay"
+            done
+            "$@"
+          }
+          check_index() {
+            docker buildx imagetools inspect "$1" --raw | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture] |
+              unique == ["amd64", "arm64"]' >/dev/null
+          }
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/call-notes-relay"
           tag=latest
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
           revision="$image:sha-$GITHUB_SHA"
-          for arch in amd64 arm64; do
-            docker load -i "$arch.tar"
-            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' call-notes-relay:test)" = "linux/$arch"
-            docker tag call-notes-relay:test "$revision-$arch"
-            docker push "$revision-$arch"
-          done
-          docker buildx imagetools create --tag "$revision" --tag "$image:$tag" \
-            "$revision-amd64" "$revision-arm64"
-          docker buildx imagetools inspect "$image:$tag" --raw | jq -e '
-            [.manifests[].platform | select(.os == "linux") | .architecture] |
-            unique == ["amd64", "arm64"]'
+          # Promote an already published commit without re-uploading its layers.
+          if [[ "$GITHUB_REF_TYPE" == tag ]] && check_index "$revision"; then
+            retry_upload docker buildx imagetools create --tag "$image:$tag" "$revision"
+          else
+            for arch in amd64 arm64; do
+              docker load -i "$arch.tar"
+              test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' call-notes-relay:test)" = "linux/$arch"
+              docker tag call-notes-relay:test "$revision-$arch"
+              retry_upload docker push "$revision-$arch"
+            done
+            retry_upload docker buildx imagetools create --tag "$revision" --tag "$image:$tag" \
+              "$revision-amd64" "$revision-arm64"
+          fi
+          check_index "$image:$tag"
           echo "Published $image:$tag and $revision for Linux AMD64 and ARM64" >> "$GITHUB_STEP_SUMMARY"

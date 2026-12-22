@@ -41,7 +41,7 @@ worlds:
 The [Relay container workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
-- A Git tag such as `v0.2.2` publishes the corresponding image tag and leaves `latest` unchanged. Every publish also writes `sha-<full Git commit ID>`. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
+- A Git tag such as `v0.2.4` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
 [GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
@@ -138,13 +138,13 @@ In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Module
 
 If you installed the old `0.1` release manually, install once using the GitHub URL above to enable update checks. Use your own HTTPS relay address when pairing players. GitHub hosts the installer only.
 
-Upgrade the relay, desktop and module together for protocol 1. The module ID, directory and settings namespace are now `call-notes-connector`. If you installed the old `call-notes` folder, disable the old copy first. Re-enter the GM key and player tokens once in the new settings. Existing campaign registration files still work.
+**Upgrading from v0.2.3 or earlier.** Version 0.2.4 changes the module ID, installation directory and settings namespace to `power-word-quill-connector`. Disable the previous module in each world, install the new ID using the manifest above and enable it. The GM needs to set the relay URL and key again. Players should re-enter their existing campaign tokens and check their event filters. Each browser profile needs pairing once. Existing desktop campaign registrations and relay protocol 1 remain compatible.
 
 ### Publish a new version
 
 1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
-2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
-3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
+2. Wait for both the module tests and the relay image publication on `main` to pass. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
+3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `power-word-quill-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 
 To inspect the installer locally, derive the tag from the checked-out source.
 
@@ -153,7 +153,7 @@ version=$(python3 -c 'import json; print(json.load(open("module/module.json"))["
 python3 package.py --github-tag "v$version"
 ```
 
-Only `module-release/module.json` and the matching `call-notes-connector-X.Y.Z.zip` are release assets. Older versioned ZIPs can remain in the output directory. The stable manifest changes when a GitHub Release becomes Latest. The GitHub-generated source archives are unsuitable for Foundry installation.
+Only `module-release/module.json` and the matching `power-word-quill-connector-X.Y.Z.zip` are release assets. Older versioned ZIPs can remain in the output directory. The stable manifest changes when a GitHub Release becomes Latest. The GitHub-generated source archives are unsuitable for Foundry installation.
 
 ### Optional self-hosting
 
@@ -163,12 +163,12 @@ On the host, from the companion checkout or the extracted relay ZIP, generate re
 python3 package.py --module-base-url https://relay.example.org/connector
 ```
 
-Publish only the contents of `module-release/` to a dedicated directory such as `/srv/call-notes-connector/` readable by Caddy. For containerized Caddy, mount that public directory read-only in Caddy. Keep the configuration, private keys and relay sources outside this directory. Packaging creates files locally and performs no uploads. To use the same host for the relay and installer, use this Caddyfile in place of the proxy-only example.
+Publish only the contents of `module-release/` to a dedicated directory such as `/srv/power-word-quill-connector/` readable by Caddy. For containerized Caddy, mount that public directory read-only in Caddy. Keep the configuration, private keys and relay sources outside this directory. Packaging creates files locally and performs no uploads. To use the same host for the relay and installer, use this Caddyfile in place of the proxy-only example.
 
 ```caddyfile
 relay.example.org {
     handle_path /connector/* {
-        root * /srv/call-notes-connector
+        root * /srv/power-word-quill-connector
         file_server
     }
     handle {
@@ -179,7 +179,7 @@ relay.example.org {
 
 In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Modules → Install Module**. Paste `https://relay.example.org/connector/module.json` into **Manifest URL** and install. Use the relay base URL without `/connector` when pairing. For subsequent releases, increment the version in `module/module.json`, regenerate and publish the versioned ZIP before replacing the stable [manifest](https://foundryvtt.com/article/module-development/). The installer ZIP has the manifest at its root and embeds the same update URLs.
 
-For manual installation, run `python3 package.py` and extract `call-notes-connector.zip` into `Data/modules/`. This archive includes the enclosing module directory. Check that `Data/modules/call-notes-connector/module.json` exists, then restart Foundry.
+For manual installation, run `python3 package.py` and extract `power-word-quill-connector.zip` into `Data/modules/`. This archive includes the enclosing module directory. Check that `Data/modules/power-word-quill-connector/module.json` exists, then restart Foundry.
 
 ## Connect the table
 
@@ -191,7 +191,7 @@ For manual installation, run `python3 package.py` and extract `call-notes-connec
 
 **Returning to a world.** The active GM reconnects and syncs the roster automatically. Registered players can sign in first and wait for the GM. Once connected, a player sees **Connected · waiting for the recorder** until they select **Connect Foundry** in Power Word Quill. Audio recording alone never starts the event feed.
 
-The module migrates existing saved connections into hidden Foundry client settings per world, user and role. **Saved in this browser** means the key field can stay blank. A saved key only goes to the previously confirmed HTTPS address. To change addresses, supply a new key. Changing profiles, clearing site data or leaving private browsing may require pairing again.
+The module saves connections in hidden Foundry client settings per world, user and role. **Saved in this browser** means the key field can stay blank. A saved key only goes to the previously confirmed HTTPS address. To change addresses, supply a new key. Changing profiles, clearing site data or leaving private browsing may require pairing again.
 
 Use **trusted, separate browser profiles**. Browser storage is readable by scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
 

@@ -37,7 +37,7 @@ def build(output, base=None, *, github_tag=None):
     metadata = json.loads(source)
     module_id = metadata["id"]
     version = metadata["version"]
-    if module_id != "call-notes-connector" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if module_id != "power-word-quill-connector" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Check module ID and release version.")
     if github_tag is not None:
         if base is not None or github_tag != f"v{version}":
