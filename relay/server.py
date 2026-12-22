@@ -22,6 +22,7 @@ import aiohttp
 from aiohttp import web
 import yaml
 
+TITLE = "PW: Quill (Relay)"
 HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 PROTOCOL = 1
@@ -477,7 +478,7 @@ def application(config):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("config", type=Path, nargs="?", default=Path("config.yaml"))
     parser.add_argument("--listen", help="Override config listen address, e.g. inside a container")
     args = parser.parse_args()
@@ -488,7 +489,8 @@ def main():
         raise SystemExit("Invalid relay config. Check the example and the quoted GM key.") from None
     # Missing or broken certificate files are fatal. Never silently downgrade.
     web.run_app(application(cfg), host=args.listen or cfg.listen, port=cfg.port,
-                ssl_context=cfg.tls_context(path.parent), access_log=None)
+                ssl_context=cfg.tls_context(path.parent), access_log=None,
+                print=lambda message: print(f"{TITLE} · {message}"))
 
 
 if __name__ == "__main__":

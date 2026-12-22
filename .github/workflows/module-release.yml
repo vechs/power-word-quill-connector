@@ -1,4 +1,4 @@
-name: Foundry module release
+name: "PW: Quill (Connector) release"
 
 on:
   pull_request:
@@ -63,7 +63,7 @@ jobs:
           manifest=$(jq -r '.manifest' module-release/module.json)
           test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "Call Notes Connector $version" \
-            --notes "Install or update Call Notes Connector for Foundry VTT 14 using the [stable manifest]($manifest). Use the relay URL separately when pairing your recorder." \
+            --title "PW: Quill (Connector) $version" \
+            --notes "Install or update PW: Quill (Connector) for Foundry VTT 14 using the [stable manifest]($manifest). Use the relay URL separately when pairing your recorder." \
             module-release/module.json "module-release/call-notes-connector-$version.zip"
           echo "Foundry manifest URL: $manifest" >> "$GITHUB_STEP_SUMMARY"

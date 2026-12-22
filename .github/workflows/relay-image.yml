@@ -1,4 +1,4 @@
-name: Relay container
+name: "PW: Quill (Relay) container"
 
 on:
   pull_request:

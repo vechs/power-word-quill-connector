@@ -1,4 +1,5 @@
 FROM docker.io/library/python:3.13-slim
+LABEL org.opencontainers.image.title="PW: Quill (Relay)"
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt

@@ -26,6 +26,7 @@ class Package(unittest.TestCase):
             metadata = json.loads(data)
             repo = "https://github.com/vechs/call-notes-connector"
             archive = f"call-notes-connector-{version}.zip"
+            self.assertEqual(metadata["title"], "PW: Quill (Connector)")
             self.assertEqual(metadata["version"], version)
             self.assertEqual(metadata["manifest"], f"{repo}/releases/latest/download/module.json")
             self.assertEqual(metadata["download"], f"{repo}/releases/download/{tag}/{archive}")

@@ -1,6 +1,6 @@
-# Call Notes for Foundry VTT 14
+# PW: Quill (Connector) for Foundry VTT 14
 
-One relay serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
+**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
 
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
@@ -115,7 +115,7 @@ python3 -m venv .venv
 
 ## HTTPS and WebSockets
 
-Use a trusted public **HTTPS** URL for both Foundry module settings and Call Notes. With both TLS paths omitted, the relay accepts HTTP and WS on its private listener. Keep that listener accessible only to the proxy. A [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) on the host can use this Caddyfile.
+Use a trusted public **HTTPS** URL for both Foundry module settings and Power Word Quill. With both TLS paths omitted, the relay accepts HTTP and WS on its private listener. Keep that listener accessible only to the proxy. A [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) on the host can use this Caddyfile.
 
 ```caddyfile
 relay.example.org {
@@ -132,7 +132,7 @@ tls_certificate: fullchain.pem
 tls_key: privkey.pem
 ```
 
-## Install Call Notes Connector by URL
+## Install PW: Quill (Connector) by URL
 
 In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Modules → Install Module** and paste the [stable GitHub manifest](https://github.com/vechs/call-notes-connector/releases/latest/download/module.json) into **Manifest URL**. Foundry downloads the ZIP for that exact version. For subsequent updates, use Foundry’s update button. The installed manifest keeps the same update address across releases.
 
@@ -183,13 +183,13 @@ For manual installation, run `python3 package.py` and extract `call-notes-connec
 
 ## Connect the table
 
-1. Enable **Call Notes Connector** in the world.
-2. The active GM opens **Configure Settings → Call Notes Connector → Configure relay**, enters the public HTTPS relay URL and GM key and selects **Save and connect**. Leave that Foundry session open. The module automatically updates the relay as players register, leave, join or rotate tokens.
-3. Each non-GM player opens **Campaign Settings → Register FoundryVTT** in Call Notes, enters the same public relay URL and copies their generated token. In their Foundry account they use **Configure Settings → Call Notes Connector → Configure relay** to verify the prefilled relay URL and enter the token, then **Save and connect**. No GM approval or separate relay allowlist is needed.
-4. Start a Call Notes transcript and select **Connect Foundry**. Keep the player's Foundry tab open. New eligible events appear while subscribed. There is no historical replay. One player publisher and one desktop subscription are allowed per registered account.
-5. To revoke registration use **Disconnect and forget** from the player’s module settings. To rotate a player key, generate a replacement in Call Notes and register it in Foundry. The relay closes old subscriptions. GM logout or loss of the GM socket clears only that world's registrations from relay memory until its GM reconnects.
+1. Enable **PW: Quill (Connector)** in the world.
+2. The active GM opens **Configure Settings → PW: Quill (Connector) → Configure relay**, enters the public HTTPS relay URL and GM key and selects **Save and connect**. Leave that Foundry session open. The module automatically updates the relay as players register, leave, join or rotate tokens.
+3. Each non-GM player opens **Campaign Settings → Register FoundryVTT** in Power Word Quill, enters the same public relay URL and copies their generated token. In their Foundry account they use **Configure Settings → PW: Quill (Connector) → Configure relay** to verify the prefilled relay URL and enter the token, then **Save and connect**. No GM approval or separate relay allowlist is needed.
+4. Start a Power Word Quill transcript and select **Connect Foundry**. Keep the player's Foundry tab open. New eligible events appear while subscribed. There is no historical replay. One player publisher and one desktop subscription are allowed per registered account.
+5. To revoke registration use **Disconnect and forget** from the player’s module settings. To rotate a player key, generate a replacement in Power Word Quill and register it in Foundry. The relay closes old subscriptions. GM logout or loss of the GM socket clears only that world's registrations from relay memory until its GM reconnects.
 
-**Returning to a world.** The active GM reconnects and syncs the roster automatically. Registered players can sign in first and wait for the GM. Once connected, a player sees **Connected · waiting for the recorder** until they select **Connect Foundry** in Call Notes. Audio recording alone never starts the event feed.
+**Returning to a world.** The active GM reconnects and syncs the roster automatically. Registered players can sign in first and wait for the GM. Once connected, a player sees **Connected · waiting for the recorder** until they select **Connect Foundry** in Power Word Quill. Audio recording alone never starts the event feed.
 
 The module migrates existing saved connections into hidden Foundry client settings per world, user and role. **Saved in this browser** means the key field can stay blank. A saved key only goes to the previously confirmed HTTPS address. To change addresses, supply a new key. Changing profiles, clearing site data or leaving private browsing may require pairing again.
 
@@ -207,7 +207,7 @@ Open **Configure relay** in the corresponding Foundry profile. These messages de
 | Connected · recorder subscribed | Send a public message with the chat filter enabled in both places to check delivery. |
 | Registration has changed | Check the campaign and re-enter its current player token. Automatic login stops when the stored token no longer matches the player verifier. |
 
-If this browser still asks for a key, check that the site address, profile, world, account and role match the original pairing. **Disconnect and forget** clears that local connection. On a player account it also removes the server-side verifier. To stop receiving events for a single recording, use **Disconnect Foundry** in Call Notes instead.
+If this browser still asks for a key, check that the site address, profile, world, account and role match the original pairing. **Disconnect and forget** clears that local connection. On a player account it also removes the server-side verifier. To stop receiving events for a single recording, use **Disconnect Foundry** in Power Word Quill instead.
 
 ## Browser workload
 
@@ -215,7 +215,7 @@ The GM sends the player roster on connection and when membership, registration o
 
 ## Connection status and authentication limits
 
-Open **Configure relay** for live module status. Players can see when the module is waiting for a recorder. Call Notes displays connection errors and retry delays separately from audio warnings. Only **Connect Foundry** starts a subscription. Temporary network or login interruptions trigger automatic retries with exponential backoff up to 30 seconds, extended for rate limiting. **Cancel Foundry retry**, disconnecting or ending the recording stops retries. Missed events are never replayed. When changing a campaign token or desktop filters, reconnect to load the new values.
+Open **Configure relay** for live module status. Players can see when the module is waiting for a recorder. Power Word Quill displays connection errors and retry delays separately from audio warnings. Only **Connect Foundry** starts a subscription. Temporary network or login interruptions trigger automatic retries with exponential backoff up to 30 seconds, extended for rate limiting. **Cancel Foundry retry**, disconnecting or ending the recording stops retries. Missed events are never replayed. When changing a campaign token or desktop filters, reconnect to load the new values.
 
 | Response | What to check |
 | --- | --- |
@@ -239,7 +239,7 @@ The [Foundry v14 create hook](https://foundryvtt.com/api/v14/functions/hookEvent
 
 PF2E cards use a short category label, including attacks, damage, saves, initiative, spells, actions and checks. A [paid PF2E reroll](https://github.com/foundryvtt/pf2e/blob/master/src/module/system/check/check.ts#L483-L490) needs both the reroll flag and the `check:hero-point` option. Its event kind is `hero_point` and its text resembles “Reroll with Hero Point · 17”. Unknown cards may be omitted. A player can still deliberately type spoilers in ordinary public chat. Treat events as untrusted input, especially when summarizing or exporting.
 
-**Event filters.** A player can use **Configure relay → Save filters** in Foundry without entering the token again. Disabled categories never leave that browser. In Call Notes, **Campaign Settings → Edit FoundryVTT → Events to record** further limits what this campaign records. Both lists default to all eligible categories. Disabling an event on either side excludes it. These filters affect future events only. The categories are public chat, generic rolls, attacks, damage, healing, spells, checks, saves, actions, initiative, Hero Point rerolls and encounters.
+**Event filters.** A player can use **Configure relay → Save filters** in Foundry without entering the token again. Disabled categories never leave that browser. In Power Word Quill, **Campaign Settings → Edit FoundryVTT → Events to record** further limits what this campaign records. Both lists default to all eligible categories. Disabling an event on either side excludes it. These filters affect future events only. The categories are public chat, generic rolls, attacks, damage, healing, spells, checks, saves, actions, initiative, Hero Point rerolls and encounters.
 
 **PF2E encounter markers.** The module observes [combat turn changes](https://foundryvtt.com/api/v14/functions/hookEvents.combatTurnChange.html) and committed combat updates in the player's current encounter. Start, end, round changes and visible player turns become read-only timeline flags. They use the ordinary Foundry playback and JSONL stream and create no chapters or scenes. A visible player-owned character is required. Only an unambiguous player assignment produces a turn marker. NPC turns, hidden combatants, initiative positions and internal encounter IDs are excluded. Connecting mid-encounter tracks subsequent changes without replaying earlier markers.
 

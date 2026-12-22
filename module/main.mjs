@@ -115,7 +115,7 @@ async function register(button) {
     await storeConnection({ url, token });
     return restart();
   } catch {
-    ui.notifications.error("Call Notes needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
+    ui.notifications.error("PW: Quill (Connector) needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
   }
 }
 
@@ -124,9 +124,9 @@ async function unregister() {
   try {
     // A local storage error must not prevent revocation on the GM's roster.
     await Promise.all([storeConnection({}), game.user.isGM ? null : game.user.unsetFlag(MODULE, "verifier")]);
-    ui.notifications.info("Call Notes disconnected.");
+    ui.notifications.info("PW: Quill (Connector) disconnected.");
   } catch {
-    ui.notifications.error("Call Notes stopped. Retry Disconnect and forget to finish removing the registration.");
+    ui.notifications.error("PW: Quill (Connector) stopped. Retry Disconnect and forget to finish removing the registration.");
   }
 }
 
@@ -148,9 +148,9 @@ Hooks.once("init", () => {
       const label = gm ? "GM relay key" : "Player token";
       const hint = gm
         ? "Connect the relay once. Players register themselves automatically. The key stays in this browser for your world and GM account. Use a trusted, separate browser profile."
-        : "Verify the relay address matches Call Notes, then paste your player token. This browser remembers it for your world and user. Only public events are shared while your recorder is connected.";
+        : "Verify the relay address matches Power Word Quill, then paste your player token. This browser remembers it for your world and user. Only public events are shared while your recorder is connected.";
       super({
-        window: { title: "Call Notes Connector" },
+        window: { title: "PW: Quill (Connector)" },
         position: { width: 520 },
         content: `<p>${hint}</p>
           <p>Protocol ${PROTOCOL} · <span data-call-notes-status role="status">${status}</span></p>
@@ -164,9 +164,9 @@ Hooks.once("init", () => {
           ...(gm ? [] : [{ action: "filters", label: "Save filters", callback: async (_, button) => {
             try {
               await saveFilters(button);
-              ui.notifications.info("Call Notes filters saved.");
+              ui.notifications.info("PW: Quill (Connector) filters saved.");
             } catch {
-              ui.notifications.error("Could not save Call Notes filters. Check your Foundry permissions.");
+              ui.notifications.error("Could not save PW: Quill (Connector) filters. Check your Foundry permissions.");
             }
           } }]),
           { action: "forget", label: "Disconnect and forget", callback: unregister }
@@ -175,8 +175,8 @@ Hooks.once("init", () => {
     }
   }
   game.settings.registerMenu(MODULE, "connection", {
-    name: "Call Notes", label: "Configure relay", restricted: false,
-    hint: "Check connection status and manage Call Notes registration.",
+    name: "PW: Quill (Connector)", label: "Configure relay", restricted: false,
+    hint: "Check connection status and manage PW: Quill (Connector) registration.",
     icon: "fa-solid fa-link", type: Settings
   });
 });
@@ -232,9 +232,9 @@ async function connect(version) {
   const fail = (message, delay = 0) => {
     if (version !== generation) return;
     stop(message);
-    if (!delay) return ui.notifications.error("Call Notes · " + message);
+    if (!delay) return ui.notifications.error("PW: Quill (Connector) · " + message);
     report(message + " Retrying in " + delay + "s.");
-    if (failures++ === 0) ui.notifications.warn("Call Notes · " + status);
+    if (failures++ === 0) ui.notifications.warn("PW: Quill (Connector) · " + status);
     const next = generation;
     retry = setTimeout(() => connect(next), delay * 1000);
   };
@@ -304,7 +304,7 @@ async function connect(version) {
         clearTimeout(handshake);
         ready = true;
         failures = rejections = 0;
-        ui.notifications.info("Call Notes relay connected.");
+        ui.notifications.info("PW: Quill (Relay) connected.");
         if (gm) {
           roster();
           return report("Connected · syncing player registrations.");
