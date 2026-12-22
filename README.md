@@ -5,7 +5,7 @@
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
 ```text
-https://github.com/vechs/call-notes-connector/releases/latest/download/module.json
+https://github.com/vechs/power-word-quill-connector/releases/latest/download/module.json
 ```
 
 ## Configure the relay
@@ -38,7 +38,7 @@ worlds:
 
 ## Get the relay from GitHub Container Registry
 
-The [Relay container workflow](https://github.com/vechs/call-notes-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
+The [Relay container workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
 - A Git tag such as `v0.2.2` publishes the corresponding image tag and leaves `latest` unchanged. Every publish also writes `sha-<full Git commit ID>`. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
@@ -134,7 +134,7 @@ tls_key: privkey.pem
 
 ## Install PW: Quill (Connector) by URL
 
-In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Modules → Install Module** and paste the [stable GitHub manifest](https://github.com/vechs/call-notes-connector/releases/latest/download/module.json) into **Manifest URL**. Foundry downloads the ZIP for that exact version. For subsequent updates, use Foundry’s update button. The installed manifest keeps the same update address across releases.
+In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Modules → Install Module** and paste the [stable GitHub manifest](https://github.com/vechs/power-word-quill-connector/releases/latest/download/module.json) into **Manifest URL**. Foundry downloads the ZIP for that exact version. For subsequent updates, use Foundry’s update button. The installed manifest keeps the same update address across releases.
 
 If you installed the old `0.1` release manually, install once using the GitHub URL above to enable update checks. Use your own HTTPS relay address when pairing players. GitHub hosts the installer only.
 
@@ -142,7 +142,7 @@ Upgrade the relay, desktop and module together for protocol 1. The module ID, di
 
 ### Publish a new version
 
-1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/call-notes-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
+1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
 2. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
 3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `call-notes-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 

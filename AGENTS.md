@@ -18,6 +18,8 @@ Read [README.md](README.md) for installation, pairing and operations. This repos
 
 ## Checks and releases
 
+Use `vechs/power-word-quill-connector` for GitHub links and image source labels. The Foundry module ID remains `call-notes-connector` and the image stays at `ghcr.io/vechs/call-notes-relay`. Before tagging, confirm the manifest URL matches the current repository’s `releases/latest/download/module.json` exactly.
+
 From this checkout, use Node 22+, Python with the relay dependencies, OpenSSL and temporary loopback sockets. Use synthetic credentials and fixtures.
 
 ```sh
