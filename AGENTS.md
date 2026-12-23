@@ -16,7 +16,7 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 
 - Keep protocol 1 compatible across `module/main.mjs`, `relay/server.py` and the Power Word Quill Rust backend. Authenticate browser ticket requests over HTTPS, check the configured origin and consume single-use tickets in the first WebSocket frame. The desktop uses a bearer header and requires the echoed protocol header. Preserve retry delays and trusted proxy limits.
 - Isolate worlds, rosters, tickets, publishers and subscriptions. Reject ambiguous player credentials. A GM disconnect clears that world's roster. Losing a publisher closes its desktop stream. Keep the relay free of chat history.
-- Power Word Quill starts its subscription only on **Connect Foundry** during capture. Coordinate protocol, event schema and filter changes with `Backend/src/foundry.rs`, `Sources/Foundry.swift` and `Desktop/src/ui/foundry.rs` in the desktop repository.
+- Power Word Quill starts its subscription only on **Connect Foundry** during capture. Coordinate protocol, event schema and filter changes with `crates/quill_core/src/foundry.rs` and `crates/quill/src/ui/foundry.rs` in the desktop repository.
 
 ## Checks and releases
 
@@ -30,7 +30,7 @@ python3 tests/test_package.py
 .venv/bin/python relay/test_server.py
 ```
 
-When nested, run `FoundryVTT/.venv/bin/python Tests/Foundry/relay.py` from the Power Word Quill root for the Rust desktop round trip. Report live browser verification separately. For image or proxy changes, follow the [container checks](README.md#checks) and verify both Compose runtimes with temporary configuration.
+When nested, run `FoundryVTT/.venv/bin/python tests/foundry/relay.py` from the Power Word Quill root for the Rust desktop round trip. Report live browser verification separately. For image or proxy changes, follow the [container checks](README.md#checks) and verify both Compose runtimes with temporary configuration.
 
 Use `python3 package.py` for manual ZIPs. Keep the manual enclosing folder separate from the URL installer's root-level manifest. Publish only the matching manifest and versioned installer per the [release procedure](README.md#publish-a-new-version). Never package private configuration, credentials, certificates or virtual environments.
 
