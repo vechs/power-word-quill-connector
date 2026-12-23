@@ -2,6 +2,8 @@
 
 Read [README.md](README.md) for installation, pairing and operations. This repository contains **PW: Quill (Connector)** for Foundry VTT 14 and **PW: Quill (Relay)**. Preserve the installation URLs, image path, protocol header, module ID and credential storage names on display name changes. It can be cloned independently or checked out as `FoundryVTT/` inside Power Word Quill. Keep commits scoped to the correct repository and make them only when requested. Treat signing a release, pushing tags and publishing images as separate from a local commit.
 
+For every commit Codex helps author, include `Co-authored-by: Codex <noreply@openai.com>` exactly once in the final Git trailer block, separated from the message by a blank line. Preserve the human author, signing settings and other trailers. Retain the credit when amending or squashing assisted changes. Leave independently authored commits alone.
+
 ## Browser module
 
 - Keep the module ID and storage namespace `power-word-quill-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.
