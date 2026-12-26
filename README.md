@@ -289,7 +289,7 @@ The [Foundry v14 create hook](https://foundryvtt.com/api/v14/functions/hookEvent
 
 For a single d20 with one kept result, PWQ shows the natural face, the net adjustment and the total, for example **19 + 24 = 43**. The die shows 19. If Foundry only reports totals, PWQ keeps them without guessing a face.
 
-With matching builds of the desktop, connector and relay, the transcript and **Foundry → Events** can also show multiple public dice, dropped results and rerolls. A supported two-d20 keep roll shows **Keep highest** or **Keep lowest** only when Foundry explicitly supplied that rule. Only the kept d20 animates. The calculation excludes dropped and rerolled faces. For example, keeping 16 over 13 with a bonus of 6 gives **16 + 6 = 22**.
+With matching builds of the desktop, connector and relay, the transcript and **Foundry → Events** can also show multiple public dice, dropped results and rerolls. A supported two-d20 keep roll shows **Keep highest** or **Keep lowest** only when Foundry explicitly supplied that rule. Foundry’s [keep and drop modifiers](https://foundryvtt.com/api/v14/classes/foundry.dice.terms.Die.html#drop) both work, including the short forms `k` and `d`. Only the kept d20 animates. The calculation excludes dropped and rerolled faces. For example, keeping 16 over 13 with a bonus of 6 gives **16 + 6 = 22**.
 
 Detailed results require a single additive roll of up to 16 public faces on dice with 2 to 20 sides. Other expressions, success counts and multiple roll totals retain the simpler display.
 

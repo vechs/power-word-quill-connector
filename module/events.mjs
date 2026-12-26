@@ -65,7 +65,12 @@ function keptD20(roll) {
   const die = dice[0];
   if (die?.faces !== 20 || !Array.isArray(die.results)) return;
   const kept = die.results.filter(r => r?.active === true && !r.discarded && !r.rerolled);
-  if (kept.length !== 1 || (kept[0].count != null && kept[0].count !== kept[0].result)) return;
+  if (kept.length !== 1 || kept[0].success != null || kept[0].failure != null ||
+      (kept[0].count != null && kept[0].count !== kept[0].result)) return;
+  // A multiplied die or a subtracted d20 is not a face plus a bonus. Keep
+  // the total without manufacturing a net bonus. Some systems omit terms.
+  if (roll.terms?.some((term, i) => term?.operator != null &&
+      (!["+", "-"].includes(term.operator) || (term.operator === "-" && roll.terms[i + 1] === die)))) return;
   const face = kept[0].result;
   if (Number.isInteger(face) && face >= 1 && face <= 20) return face;
 }
@@ -118,8 +123,10 @@ function breakdown(roll) {
       Array.isArray(modifiers) && modifiers.length === 1 && typeof modifiers[0] === "string") {
     const dropped = faces.find(f => f.state === "dropped");
     const active = faces.find(f => f.state === "kept");
-    if (dropped && /^kh1?$/i.test(modifiers[0]) && active.value >= dropped.value) detail.keep = "highest";
-    if (dropped && /^kl1?$/i.test(modifiers[0]) && active.value <= dropped.value) detail.keep = "lowest";
+    // Foundry k defaults to keep highest and d to drop lowest. With
+    // exactly two dice, dropping one explicitly identifies the keep rule.
+    if (dropped && /^(kh?|dl?)1?$/i.test(modifiers[0]) && active.value >= dropped.value) detail.keep = "highest";
+    if (dropped && /^(kl|dh)1?$/i.test(modifiers[0]) && active.value <= dropped.value) detail.keep = "lowest";
   }
   return detail;
 }

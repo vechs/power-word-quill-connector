@@ -268,3 +268,33 @@ test("public multi-dice breakdown requires a complete supported additive result"
   d4.results = Array(15).fill({ result: 1, active: true });
   assert.equal(read({ total: 16 }).dice, undefined);
 });
+
+test("v14 keep and drop aliases identify a two-d20 rule only when consistent", () => {
+  const d20 = { faces: 20, results: [{ result: 8, active: false, discarded: true }, { result: 8, active: true }] };
+  const check = { ...roll, rolls: [{ total: 8, dice: [d20], terms: [d20] }] };
+  const read = modifiers => {
+    d20.modifiers = modifiers;
+    return project(game, check, {}, false, false, true).dice.keep;
+  };
+  for (const name of ["k", "k1", "kh", "KH1", "d", "d1", "dl", "DL1"]) assert.equal(read([name]), "highest");
+  for (const name of ["kl", "kl1", "dh", "DH1"]) assert.equal(read([name]), "lowest");
+  for (const list of [[], ["dh2"], ["d0"], ["df"], ["k", "dl"], ["dl-1"]]) assert.equal(read(list), undefined);
+  d20.results[0].result = 20;
+  assert.equal(read(["d1"]), undefined);
+  d20.results[0].result = 3;
+  assert.equal(read(["dh"]), undefined);
+});
+
+test("explicit arithmetic and success counts cannot manufacture a d20 bonus", () => {
+  const d20 = { faces: 20, results: [{ result: 1, active: true }] };
+  const read = (terms, total) => project(game, { ...roll, rolls: [{ dice: [d20], terms, total }] }, {}, false, true, true);
+  for (const row of [read([d20, { operator: "*" }, { number: 2 }], 2),
+                     read([{ number: 3 }, { operator: "-" }, d20], 2)]) {
+    assert.equal(row.d20, undefined);
+    assert.equal(row.dice, undefined);
+    assert.equal(row.total, 2);
+  }
+  assert.equal(read([d20, { operator: "-" }, { number: 2 }], -1).d20, 1);
+  Object.assign(d20.results[0], { count: 1, success: true });
+  assert.equal(read([d20], 1).d20, undefined);
+});
