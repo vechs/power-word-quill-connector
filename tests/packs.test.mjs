@@ -257,6 +257,28 @@ test("oversize index truncates before wire limits and keeps unrequested document
   assert.equal(calls.length, 1);
 });
 
+test("escaped and multibyte pack titles use the exact wire budget on fresh and conditional reads", async () => {
+  const { add, run } = setup();
+  const { pack, list } = add("JournalEntry", "guide.charts", "海".repeat(120));
+  pack.level = 3;
+  const name = '灯"\\🌙'.repeat(39);
+  let expected = 0, bytes = 0;
+  for (let i = 0; i < 8000; i++) {
+    const key = String(i);
+    pack.index.set(key, { _id: key, name, ownership: { default: i % 2 ? 3 : 2 } });
+    const row = { uuid: pack.getUuid(key), kind: "journal", name, parent: pack.title,
+      access: i % 2 ? "owner" : "observer", managed: false, audience: [], links: [], revision: "a".repeat(64) };
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (bytes <= 4 * 1024 * 1024 - 131072) expected++;
+  }
+  const result = await run(list);
+  assert.ok(expected > 0 && expected < pack.index.size);
+  assert.equal(result.docs.length, expected);
+  assert.equal(result.truncated, true);
+  const hit = await run({ ...list, revision: result.revision });
+  assert.deepEqual(hit, { ...result, docs: [], unchanged: true });
+});
+
 test("a large visible pack directory reports truncation and fits the reserved UTF-8 budget", () => {
   const { add, calls } = setup();
   for (let i = 0; i < 513; i++) add("Actor", "world.people-" + i);
@@ -318,7 +340,7 @@ test("live pack navigation reuses the current index but refreshes each grant and
 test("a pack change during an async validator cannot confirm a stale cache hit", async () => {
   const { pack, list, send } = bridge();
   const cached = await send(list);
-  for (const change of ["insert", "remove", "rename", "role", "hide", "replace"]) {
+  for (const change of ["insert", "remove", "rename", "role", "hide", "replace", "timestamp", "ownership"]) {
     const old = new Map(pack.index);
     const pending = send({ ...list, revision: cached.revision });
     await Promise.resolve();
@@ -327,6 +349,8 @@ test("a pack change during an async validator cannot confirm a stale cache hit",
     if (change === "remove") pack.index.delete("key");
     if (change === "rename") pack.index.set("key", { ...entry, name: "Changed" });
     if (change === "role") pack.level = 3;
+    if (change === "timestamp") pack.index.set("key", { ...entry, _stats: { modifiedTime: 2 } });
+    if (change === "ownership") pack.index.set("key", { ...entry, ownership: { default: 0 } });
     if (change === "replace") pack.index = new Map(pack.index);
     if (change === "hide") pack.index.set("key", { ...entry, visible: false });
     assert.deepEqual(await pending, denied, change);

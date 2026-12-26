@@ -87,29 +87,41 @@ export function packLink(uuid, gm, opened) {
   if (row?.uuid === uuid) return { uuid, name: row.name };
 }
 
-function version(row, entry) {
+function modifiedTime(entry) {
   const time = entry._stats?.modifiedTime;
-  return JSON.stringify([row.uuid, row.name, row.parent, row.access, Number.isFinite(time) ? time : null]);
+  return Number.isFinite(time) ? time : null;
+}
+
+function version(row, time) {
+  return JSON.stringify([row.uuid, row.name, row.parent, row.access, time]);
 }
 
 function project(pack, info, gm) {
-  const docs = [], versions = [];
+  const docs = [], versions = [], times = [];
   const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
-  let bytes = 0, truncated = false;
+  let bytes = 0, fixedBytes, truncated = false;
   for (const [key, entry] of pack.index.entries()) {
     if (entry?._id !== key) continue;
     const row = entryRow(pack, info, entry, gm, ownsPack);
     if (!row) continue;
-    bytes += encoder.encode(JSON.stringify(row)).length + 65;
+    // Only three fields vary within a pack. UUIDs and access levels are
+    // restricted ASCII. Include the 64-byte revision and a separator, and
+    // use the actual escaped UTF-8 size for all other kinds of title.
+    fixedBytes ??= encoder.encode(JSON.stringify({ ...row, uuid: "", access: "", name: "" })).length + 65;
+    const title = JSON.stringify(row.name);
+    const titleBytes = /[^\x00-\x7f]/.test(title) ? encoder.encode(title).length : title.length;
+    bytes += fixedBytes + row.uuid.length + row.access.length + titleBytes - 2; // Empty quotes already counted.
     if (docs.length >= 10000 || bytes > SIZE - 131072) {
       truncated = true;
       break;
     }
     docs.push(row);
-    versions.push(version(row, entry));
+    const time = modifiedTime(entry);
+    times.push(time);
+    versions.push(version(row, time));
   }
   const input = JSON.stringify([game.world.id, game.user.id, gm, info, versions, truncated]);
-  return { input, versions, docs, truncated };
+  return { input, versions, times, docs, truncated };
 }
 
 // An async digest can cross a grant, identity, ordering or identification
@@ -122,7 +134,11 @@ function stillMatches(pack, info, gm, projection) {
   for (const [key, entry] of pack.index.entries()) {
     if (entry?._id !== key) continue;
     const row = entryRow(pack, info, entry, gm, ownsPack);
-    if (row && version(row, entry) !== projection.versions[i++]) return false;
+    if (!row) continue;
+    const previous = projection.docs[i];
+    if (row.uuid !== previous?.uuid || row.name !== previous.name || row.parent !== previous.parent ||
+        row.access !== previous.access || modifiedTime(entry) !== projection.times[i]) return false;
+    i++;
   }
   return i === projection.versions.length;
 }
@@ -225,7 +241,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   const entry = pack.index.get(target.id);
   const row = entryRow(pack, info, entry, gm);
   if (row?.uuid !== request.uuid) return denied();
-  const input = version(row, entry);
+  const input = version(row, modifiedTime(entry));
   const [doc, revision] = await Promise.all([pack.getDocument(target.id), digest(input)]);
   const { OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   if (!valid() || pack.index !== populated || !doc || doc.uuid !== row.uuid || doc.id !== target.id || doc.documentName !== target.type ||
@@ -233,7 +249,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
       title(doc.name) !== row.name ||
       (row.kind === "item" && !identified(doc))) return denied();
   const fresh = pack.index.get(target.id), checked = entryRow(pack, info, fresh, gm);
-  if (!checked || version(checked, fresh) !== input || (Number.isFinite(fresh._stats?.modifiedTime) &&
+  if (!checked || version(checked, modifiedTime(fresh)) !== input || (Number.isFinite(fresh._stats?.modifiedTime) &&
       fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();
   row.revision = revision;
   const view = journalView(gm);
