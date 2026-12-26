@@ -41,7 +41,7 @@ worlds:
 The [Relay container workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
-- A Git tag such as `v0.2.4` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
+- A Git tag such as `v0.2.5` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
 [GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
@@ -143,7 +143,7 @@ If you installed the old `0.1` release manually, install once using the GitHub U
 ### Publish a new version
 
 1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
-2. Wait for both the module tests and the relay image publication on `main` to pass. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.4` run `git tag v0.2.4` and `git push origin v0.2.4`. The tag also publishes the corresponding relay image.
+2. Wait for the module tests and any pending relay image publication on `main` to pass. A module-only version bump skips the branch image build. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.5` run `git tag v0.2.5` and `git push origin v0.2.5`. The tag also publishes the corresponding relay image.
 3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `power-word-quill-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
 
 To inspect the installer locally, derive the tag from the checked-out source.
@@ -197,7 +197,7 @@ Use **trusted, separate browser profiles**. Browser storage is readable by scrip
 
 ### Browse your world without recording
 
-Install matching builds of the desktop, module and relay with library support. Older versions continue to handle public events only. The release installer will include this feature once a new module version ships.
+The desktop library requires the connector and relay at **v0.2.5** or later and a desktop build with the **Foundry** workspace. If you already paired v0.2.4, keep your existing connection and opt in below. Older builds continue to handle public events only.
 
 1. In **Configure relay**, check **Allow desktop library** and choose **Save and connect**. Each player opts in separately. The existing player campaign token also identifies their desktop library connection.
 2. For GM access, **the active full GM** checks the same box and pastes the token from their own desktop campaign into **GM desktop key**. Keep the **GM relay key** separate and never enter it into Power Word Quill. Each campaign and account needs its own unique token.
