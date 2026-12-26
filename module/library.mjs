@@ -594,15 +594,34 @@ function audienceText(ids, players) {
   if (selected.every(Boolean)) return selected.map(p => `${p.name} (${p.id})`).join(", ");
 }
 
+// A managed page has already passed the narrow paragraph / break allowlist.
+// Decode entities in an inert template, then escape again for the review.
+// Preserve blank lines so a whitespace-only change is visible to the GM.
+function priorText(page) {
+  const template = document.createElement("template");
+  template.innerHTML = page.text.content.replace(/<br\s*\/?>|<\/p>(?=\s*<p>)/gi, "\n");
+  return template.content.textContent;
+}
+
+function reviewPanel(title, name, text, audience) {
+  return `<section style="min-width:0;overflow-wrap:anywhere">
+    <h3>${escape(title)}</h3><p><strong>${escape(name)}</strong></p>
+    <p><strong>Visible to</strong> ${escape(audience)}</p>
+    <div style="white-space:pre-wrap;max-height:35vh;overflow:auto">${escape(text)}</div>
+  </section>`;
+}
+
 function review(request, previous, recipients, signal) {
   return new Promise(resolve => {
     const dialog = new foundry.applications.api.DialogV2({
       window: { title: "Power Word Quill · Review journal publication" }, modal: true,
-      position: { width: 560 },
-      content: `<p>${previous ? "Replace " + escape(previous) : "Create a new handout"} in ${escape(game.world.id)}?</p>
-        <p><strong>Visible to</strong> ${escape(recipients)}</p>
-        <hr><h3>${escape(request.name)}</h3>
-        <div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto">${escape(request.text)}</div>`,
+      position: { width: previous ? 820 : 560 },
+      content: `<p>${previous ? "Replace this handout" : "Create a new handout"} in ${escape(game.world.id)}?</p>
+        ${previous && previous.audience !== recipients ? "<p><strong>Visibility will change.</strong> Check who will have access.</p>" : ""}
+        <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
+          ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
+          ${reviewPanel("Proposed handout", request.name, request.text, recipients)}
+        </div>`,
       buttons: [
         { action: "reject", label: "Reject", default: true, callback: () => finish(false) },
         { action: "publish", label: "Publish", callback: () => finish(true) }
@@ -646,14 +665,21 @@ async function publish(request, active, signal) {
   if (uuid) {
     const page = target(uuid, players);
     if (!page) return fail("denied");
-    previous = page.name;
     snapshot = managedVersion(page);
     if (await digest(snapshot) !== revision) return fail("conflict");
+    const fresh = recipients();
+    if (!active() || !fullGM() || target(uuid, fresh) !== page || managedVersion(page) !== snapshot ||
+        names !== audienceText(audience, fresh)) return fail("conflict");
+    const ids = managedAudience(page, fresh);
+    previous = { name: page.name, text: priorText(page), ids, audience: audienceText(ids, fresh) };
+    if (!previous.audience) return fail("conflict");
   }
   if (!active() || !fullGM()) return fail("denied");
   const approved = await review(request, previous, names, signal);
   if (!approved) return fail("rejected");
-  if (!active() || !fullGM() || names !== audienceText(audience, recipients())) return fail("conflict");
+  const fresh = recipients();
+  if (!active() || !fullGM() || names !== audienceText(audience, fresh) ||
+      (previous && previous.audience !== audienceText(previous.ids, fresh))) return fail("conflict");
 
   const { NONE, OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   const ownership = { default: audience[0] === "*" ? OBSERVER : NONE };
@@ -664,7 +690,7 @@ async function publish(request, active, signal) {
   let result;
   if (uuid) {
     // No awaits between the final permission / revision check and dispatch.
-    const page = target(uuid, recipients());
+    const page = target(uuid, fresh);
     if (!page || managedVersion(page) !== snapshot) return fail("conflict");
     // Foundry merges ownership maps. Explicitly delete previous grants.
     for (const id of Object.keys(page.ownership)) {

@@ -258,10 +258,34 @@ test("GM review escapes input, publishes explicit ownership and revokes former r
   assert.equal(data.revision, revision);
   const { dialog, result } = await openReview({ ...draft, uuid, revision, audience: [] });
   assert.equal(controls.length, 3);
+  assert.match(dialog.options.content, /Visibility will change/);
+  assert.match(dialog.options.content, /In Foundry.*Robin \(reader\).*Proposed handout.*GM only/s);
   dialog.choose("publish");
   assert.equal((await result).op, "published");
   assert.deepEqual(writes[1].ownership, { default: 0, "-=reader": null });
   assert.equal((await run({ ...draft, uuid, revision })).code, "conflict");
+});
+
+test("the review compares inert before and after text and pins both audiences", async () => {
+  const { openReview, game, writes } = fixture(gm);
+  const creating = await openReview(draft);
+  creating.dialog.choose("publish");
+  const { uuid, revision } = await creating.result;
+  const user = { ...game.users[0] };
+  game.users[0] = user;
+  document.createElement = tag => {
+    assert.equal(tag, "template");
+    return { content: { textContent: "Harbour <script> & tide" } };
+  };
+  const { dialog, result } = await openReview({ ...draft, uuid, revision, text: "Next <action>", audience: ["*"] });
+  const content = dialog.options.content;
+  assert.match(content, /Harbour &lt;script&gt; &amp; tide.*Next &lt;action&gt;/s);
+  assert.doesNotMatch(content, /<script>|<action>/);
+  assert.match(content, /All players, including future players/);
+  user.name = "Different reader";
+  dialog.choose("publish");
+  assert.equal((await result).code, "conflict");
+  assert.equal(writes.length, 1);
 });
 
 test("cancelled, disconnected or stale reviews never write", async () => {

@@ -77,7 +77,7 @@ function fixture(user = player, worldId = "islands") {
     CONST: { USER_ROLES: { GAMEMASTER: 4 }, DOCUMENT_OWNERSHIP_LEVELS: levels, JOURNAL_ENTRY_PAGE_FORMATS: { HTML: 1 } },
     document: { createElement(tag) {
       assert.equal(tag, "template");
-      return { content: { childNodes: [
+      return { content: { textContent: "Public text", childNodes: [
         element("P", [leaf("Public "), element("STRONG", [leaf("text")])]),
         element("SECTION", [element("P", [leaf("Private")])], { class: "secret" }),
         element("P", [leaf("Hidden by a module")], { style: "display:none" }),
