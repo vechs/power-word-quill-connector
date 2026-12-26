@@ -9,3 +9,6 @@ config.yaml
 .DS_Store
 .relay-check.*/
 /module-release/
+/relay/snapshots/
+*.sqlite3
+*.sqlite3-*

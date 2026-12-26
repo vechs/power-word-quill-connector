@@ -56,7 +56,7 @@ import aiohttp
 
 async def check():
     assert os.getuid() == 65532
-    assert set(os.listdir("/app")) == {"server.py", "requirements.txt"}
+    assert set(os.listdir("/app")) == {"server.py", "snapshots.py", "requirements.txt"}
     assert not os.path.exists("/config/key.pem")
     ctx = ssl.create_default_context(cafile="/config/test-ca.pem")
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ctx),

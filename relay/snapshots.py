@@ -1,0 +1,236 @@
+"""Opt-in, short-lived copies of approved world documents. No Foundry filesystem access."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import time
+from typing import NamedTuple
+
+
+MAX_DOCUMENT = 512 * 1024
+MAX_PAGES = 128
+MAX_BYTES = 8 * 1024 * 1024
+TOTAL_PAGES = 4096
+TOTAL_BYTES = 128 * 1024 * 1024
+APPLICATION_ID = 0x50575101  # PWQ, schema 1
+
+
+@dataclass(frozen=True)
+class SnapshotConfig:
+    path: str
+    ttl_seconds: int = 86400
+
+    def __post_init__(self):
+        if (type(self.path) is not str or not Path(self.path).is_absolute()
+                or type(self.ttl_seconds) is not int or not 1 <= self.ttl_seconds <= 604800):
+            raise ValueError("Snapshots require an absolute path and a lifetime of 1 to 604800 seconds.")
+
+
+class Grant(NamedTuple):
+    world: str
+    user: str
+    gm: bool
+    verifier: str
+
+    def matches(self, secret):
+        prefix = "pwq-library-v2" if self.gm else "cn-v1"
+        key = f"{prefix}:{self.world}:{self.user}:{secret}".encode()
+        return hmac.compare_digest(self.verifier, hashlib.sha256(key).hexdigest())
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode()
+
+
+def inert(value):
+    # A grant on the source does not authorise navigation to a linked target.
+    if type(value) is list:
+        return [inert(item) for item in value]
+    if type(value) is dict:
+        return {key: inert(item) for key, item in value.items() if key not in ("uuid", "link", "href")}
+    return value
+
+
+def project(doc):
+    # Only called on a fresh, validated detail response. Never store the original
+    # frame, secret, controls, audience, role permissions or linked document IDs.
+    body = {key: doc[key] for key in ("uuid", "kind", "name", "parent", "revision", "subtype",
+                                      "text", "details") if key in doc}
+    if "blocks" in doc:
+        body["blocks"] = inert(doc["blocks"])
+    return body
+
+
+def private_database(path):
+    folder = path.parent.lstat()
+    if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid() or folder.st_mode & 0o077:
+        raise ValueError("Use a private snapshot directory owned by the relay.")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("Use a private snapshot file owned by the relay.")
+    finally:
+        os.close(fd)
+    db = sqlite3.connect(path, timeout=0)
+    try:
+        if info.st_size and db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+            raise ValueError("Expected a PWQ snapshot file.")
+        db.execute("PRAGMA secure_delete = ON")
+        db.execute("PRAGMA temp_store = MEMORY")
+        db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+        db.execute("""CREATE TABLE IF NOT EXISTS pages (
+            world TEXT, user TEXT, gm INTEGER, verifier TEXT, uuid TEXT, revision TEXT,
+            saved INTEGER, expires INTEGER, body BLOB, digest BLOB,
+            PRIMARY KEY (world, user, uuid))""")
+        # A restart between a dirty hint and its checked delta must fail closed.
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS pending (world TEXT,user TEXT,PRIMARY KEY(world,user))")
+            db.execute("DELETE FROM pages WHERE (world,user) IN (SELECT world,user FROM pending)")
+            db.execute("DELETE FROM pending")
+        return db
+    except Exception:
+        db.close()
+        raise
+
+
+class SnapshotStore:
+    """Keep small local transactions synchronous with relay grant changes."""
+
+    def __init__(self, cfg, changed=lambda *args: None):
+        self.changed = changed
+        self.ttl = cfg.snapshots.ttl_seconds
+        self.keys = {w.world: hmac.digest(w.gm_secret.encode(),
+                     canonical(["pwq-snapshot-v1", cfg.foundry_origin, w.world]), "sha256")
+                     for w in cfg.worlds}
+        self.db = private_database(Path(cfg.snapshots.path))
+        self.purge()
+        # Changing the issuer or world secret invalidates all its previous grants.
+        for grant in self.grants():
+            if grant.world not in self.keys or self.load(grant) is None:
+                self.revoke(grant.world, grant.user)
+
+    def close(self):
+        self.db.close()
+
+    def purge(self):
+        now = int(time.time())
+        with self.db:
+            self.db.execute("DELETE FROM pages WHERE saved > ? OR saved <= ? OR expires <= ?",
+                            (now, now - self.ttl, now))
+
+    def grants(self):
+        rows = self.db.execute("""SELECT DISTINCT world, user, gm, verifier FROM pages""")
+        return [Grant(w, u, bool(gm), v) for w, u, gm, v in rows]
+
+    def matches(self, secret):
+        return {grant for grant in self.grants()
+                if grant.matches(secret) and self.expires(grant) > time.time()}
+
+    def expires(self, grant):
+        now = int(time.time())
+        if self.db.execute("SELECT 1 FROM pending WHERE world=? AND user=?", grant[:2]).fetchone():
+            return 0
+        end, start = self.db.execute("""SELECT min(expires), min(saved) FROM pages
+            WHERE world=? AND user=? AND gm=? AND verifier=? AND saved<=? AND saved>? AND expires>?""",
+            (*grant, now, now - self.ttl, now)).fetchone()
+        return min(end, start + self.ttl) if end is not None else 0
+
+    def suspend(self, grant):
+        # A selective update can concern any previously visible page. Block
+        # offline reads until the paired browser confirms the affected IDs.
+        if not self.db.execute("SELECT 1 FROM pages WHERE world=? AND user=?", grant[:2]).fetchone():
+            return
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO pending VALUES (?,?)", grant[:2])
+        self.changed(grant.world, grant.user)
+
+    def complete_delta(self, grant, data):
+        # Revoke all touched rows, including a change without a new modifiedTime.
+        affected = data["remove"] + [doc["uuid"] for doc in data["upsert"]]
+        with self.db:
+            self.db.executemany("""DELETE FROM pages WHERE world=? AND user=? AND gm=?
+                                AND verifier=? AND uuid=?""", ((*grant, key) for key in affected))
+            self.db.execute("DELETE FROM pending WHERE world=? AND user=?", grant[:2])
+        self.changed(grant.world, grant.user)
+
+    def abandon_delta(self, grant):
+        if self.db.execute("SELECT 1 FROM pending WHERE world=? AND user=?", grant[:2]).fetchone():
+            self.revoke(*grant[:2])
+
+    def revoke(self, world, user):
+        with self.db:
+            self.db.execute("DELETE FROM pages WHERE world=? AND user=?", (world, user))
+            self.db.execute("DELETE FROM pending WHERE world=? AND user=?", (world, user))
+        self.changed(world, user)
+
+    def reconcile(self, grant, docs, complete):
+        revisions = {doc["uuid"]: doc["revision"] for doc in docs}
+        existing = self.db.execute("""SELECT uuid, revision FROM pages
+            WHERE world=? AND user=? AND gm=? AND verifier=?""", grant)
+        stale = [(*grant, uuid) for uuid, revision in existing
+                 if (complete or uuid in revisions) and revision != revisions.get(uuid)]
+        if stale:
+            with self.db:
+                self.db.executemany("""DELETE FROM pages
+                    WHERE world=? AND user=? AND gm=? AND verifier=? AND uuid=?""", stale)
+            self.changed(grant.world, grant.user)
+
+    def digest(self, grant, uuid, revision, saved, expires, body):
+        header = canonical([grant, uuid, revision, saved, expires])
+        return hmac.digest(self.keys[grant.world], header + body, "sha256")
+
+    def save(self, grant, doc):
+        if doc["kind"] not in ("journal", "item", "actor") or doc["uuid"].startswith("Compendium."):
+            raise ValueError("Only world pages, actors and items may be saved.")
+        body = canonical(project(doc))
+        if len(body) > MAX_DOCUMENT:
+            return None
+        self.purge()
+        now = int(time.time())
+        expires = now + self.ttl
+        uuid, revision = doc["uuid"], doc["revision"]
+        digest = self.digest(grant, uuid, revision, now, expires, body)
+        with self.db:
+            self.db.execute("""INSERT OR REPLACE INTO pages VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            (*grant, uuid, revision, now, expires, body, digest))
+            count, size, total, used = self.db.execute("""SELECT
+                sum(world=? AND user=?), sum(CASE WHEN world=? AND user=? THEN length(body) ELSE 0 END),
+                count(*), sum(length(body)) FROM pages""", (*grant[:2], *grant[:2])).fetchone()
+            if count > MAX_PAGES or size > MAX_BYTES or total > TOTAL_PAGES or used > TOTAL_BYTES:
+                self.db.rollback()
+                return None
+        self.changed(grant.world, grant.user)
+        return expires
+
+    def load(self, grant, uuid=None):
+        query = """SELECT uuid, revision, saved, expires, body, digest FROM pages
+            WHERE world=? AND user=? AND gm=? AND verifier=?"""
+        args = grant
+        if uuid is not None:
+            query += " AND uuid=?"
+            args = (*grant, uuid)
+        docs = []
+        now = int(time.time())
+        for key, revision, saved, expires, body, digest in self.db.execute(query + " ORDER BY uuid", args):
+            if type(body) is not bytes or type(digest) is not bytes or not hmac.compare_digest(
+                    self.digest(grant, key, revision, saved, expires, body), digest):
+                return None
+            if not saved <= now < min(expires, saved + self.ttl):
+                continue
+            doc = json.loads(body)
+            if uuid is None:
+                for field in ("text", "blocks", "details"):
+                    doc.pop(field, None)
+            else:
+                doc["secret"] = ""
+            docs.append(dict(doc, access="observer", links=[], managed=False, audience=[]))
+        return docs

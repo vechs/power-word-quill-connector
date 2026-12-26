@@ -1,6 +1,6 @@
 # PW: Quill (Connector) for Foundry VTT 14
 
-**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. You can also opt into browsing permitted journals, actors, items and maps without recording. A paired GM can review handouts in Foundry before publishing them. The relay keeps no chat or document history.
+**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. You can also opt into browsing permitted journals, actors, items and maps without recording. A paired GM can review handouts in Foundry before publishing them. The relay keeps no chat history. [Temporary offline copies](SNAPSHOTS.md) of selected world documents require explicit setup and a separate save for each document.
 
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
@@ -123,7 +123,7 @@ relay.example.org {
 }
 ```
 
-Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization` and `Origin`, forward `/v1/*` and `/v2/library` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
+Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization`, `Origin`, `X-Call-Notes-Protocol`, `X-PWQ-Library` and `X-PWQ-Offline`, forward `/v1/*` and `/v2/library` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
 
 For **direct TLS**, configure a trusted chain and key together. Paths are absolute or relative to `config.yaml`. Mount both files read-only when using a container, readable by the service user. Bind or publish the chosen port on the intended interface. Incomplete or unreadable certificate settings prevent startup.
 
@@ -204,11 +204,17 @@ The desktop library requires the connector and relay at **v0.2.5** or later and 
 3. Keep the paired Foundry tab open. Connect to the world library on the desktop. Recording and public event subscriptions are independent.
 4. To revoke access, clear **Allow desktop library** and choose **Save and connect**. Closing the paired tab, losing its connection or rotating a player token also closes the corresponding reader. Previously imported local copies remain on the desktop.
 
-The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, compendiums, map images, raw sheets, actor statistics and roll expressions stay out of player responses. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
+The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, map images, raw sheets, actor statistics and roll expressions stay out of player responses. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
 
-Update the module, relay and desktop together for formatted pages and item descriptions. The original v0.2.5 library uses plain text. When the relay advertises `rich: 1` on reads, the module can send headings, styled text, lists, quotes, tables, dividers and links as structured data. PWQ asks before opening external HTTPS links. World links require a fresh grant on the target. Compendium labels stay inert. Large layouts fall back to plain text.
+Update the module, relay and desktop together for formatted pages and item descriptions. The original v0.2.5 library uses plain text. When the relay advertises `rich: 1` on reads, the module can send headings, styled text, lists, quotes, tables, dividers and links as structured data. PWQ asks before opening external HTTPS links. World links require a fresh grant on the target. Links into the currently opened compendium require a readable index entry. Other pack references stay inert. Large layouts fall back to plain text.
 
 Actor and item summaries link readable inventory and carriers. Identified items can include a public description, type, level, rarity, category, traits, quantity, usage, bulk, weight and price where supported. GM notes, hidden item descriptions, formulas and raw system objects stay in Foundry.
+
+The library sends one initial directory and batches changes while connected. Ordinary edits update only affected rows. Changes to permissions, an uncertain dependency or a lost sequence trigger a fresh directory. Disconnecting stops the document listeners.
+
+In **Compendiums**, choose a visible journal, item or actor pack. The connector requests its index and only loads the selected document. PWQ can reuse a local index after the browser checks current access and confirms the same revision. Entries are read-only. Journal entries combine accessible pages, actor summaries list visible inventory and unidentified items stay hidden.
+
+For **Save offline**, the operator must explicitly [enable snapshot storage](SNAPSHOTS.md). Live access and offline reading are separate. A disconnected relay cannot observe permission changes until the next live check. Keep lifetimes short and revoke stored copies before withdrawing access.
 
 Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
 
@@ -301,7 +307,12 @@ The desktop opens `wss://<relay>/v2/library` with `Authorization: Bearer <deskto
 | `list` | World, user, GM status, visible document metadata, truncation flag and GM-only audience choices |
 | `read` with a document UUID | Fresh permission check and a plain-text document with permitted links |
 | `publish` with name, text, audience, UUID and revision | GM review followed by `published` with the page UUID and revision. Use empty UUID and revision for creation. |
-| `invalidate` from the browser | Discard the live view and request a fresh list. Disconnects also invalidate it. |
+| `invalidate` from the browser | Request a full list unless the paired browser indicates an available delta. |
+| `sync` with `since` | Consecutive changes or a replacement list when the sequence no longer matches. |
+| `pack` with ID and optional revision | Visible metadata for one pack, or confirmation that a previously checked index is unchanged. |
+| `snapshot` with a world document UUID | A fresh read, a filtered copy on an opted-in relay and an expiry timestamp. |
+
+The desktop requests `X-PWQ-Library: sync1` for these extensions. The relay adds `sync: 1` to browser requests. A list containing `seq` and `packs` indicates support for incremental updates and pack reads. Unnegotiated connections retain the older full list behaviour. The separate offline connection adds `X-PWQ-Offline: 1` and allows only `list`, `read` and `clear`.
 
 Send one operation at a time. Requests are limited to 256 KiB and responses to 4 MiB. Lists contain at most 10,000 documents. The relay validates message shapes, rejects ambiguous credentials and refuses publication on a player connection. Only the paired GM browser can issue a write to Foundry. The relay and any TLS-terminating proxy can see documents in transit.
 

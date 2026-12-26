@@ -22,6 +22,11 @@ import aiohttp
 from aiohttp import web
 import yaml
 
+if __package__:
+    from .snapshots import Grant, SnapshotConfig, SnapshotStore
+else:
+    from snapshots import Grant, SnapshotConfig, SnapshotStore
+
 TITLE = "PW: Quill (Relay)"
 HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -57,6 +62,7 @@ class Config:
     auth_attempts_per_minute: int = 120
     auth_global_per_minute: int = 600
     trusted_proxies: tuple[str, ...] = ()
+    snapshots: SnapshotConfig | None = None
 
     def __post_init__(self):
         if not self.worlds or len({w.world for w in self.worlds}) != len(self.worlds):
@@ -96,6 +102,10 @@ class Config:
             data["worlds"] = [{"world": data.pop("world"), "gm_secret": data.pop("gm_secret")}]
         if not isinstance(data.get("worlds"), list):
             raise ValueError("Expected a list of worlds.")
+        if "snapshots" in data:
+            if type(data["snapshots"]) is not dict:
+                raise ValueError("Omit snapshots or supply private storage settings.")
+            data["snapshots"] = SnapshotConfig(**data["snapshots"])
         if "trusted_proxies" in data:
             if not isinstance(data["trusted_proxies"], list):
                 raise ValueError("Expected a list of trusted proxy IP addresses.")
@@ -225,18 +235,44 @@ def valid_uuid(value, kind=None):
     return any(pattern.fullmatch(value) for pattern in DOCUMENT_TYPES.values())
 
 
+def snapshot_uuid(value):
+    return (type(value) is str and not value.startswith("Compendium.") and
+            any(valid_uuid(value, kind) for kind in ("journal", "actor", "item")))
+
+
 def valid_audience(ids):
     return ids == ["*"] or (type(ids) is list and len(ids) <= 256 and
                             all(valid_id(value) for value in ids) and len(set(ids)) == len(ids))
 
 
-def valid_request(data):
+PACK_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}")
+PACK_UUID = re.compile(rf"Compendium\.({PACK_ID.pattern})\.(Actor|Item|JournalEntry)\.({ID.pattern})")
+PACK_KINDS = {"Actor": "actor", "Item": "item", "JournalEntry": "journal"}
+
+
+def pack_uuid(value, kind=None, pack=None):
+    match = type(value) is str and PACK_UUID.fullmatch(value)
+    return bool(match and (pack is None or match[1] == pack) and
+                (kind is None or PACK_KINDS[match[2]] == kind))
+
+
+def sequence(value):
+    return type(value) is int and 0 < value < 2**53
+
+
+def valid_request(data, sync=False):
     if type(data) is not dict:
         return False
     if data == {"op": "list"}:
         return True
+    if sync and data.get("op") == "sync":
+        return set(data) == {"op", "since"} and sequence(data["since"])
+    if sync and data.get("op") == "pack":
+        return (set(data) in ({"op", "pack"}, {"op", "pack", "revision"}) and
+                type(data["pack"]) is str and PACK_ID.fullmatch(data["pack"]) and
+                ("revision" not in data or type(data["revision"]) is str and HEX.fullmatch(data["revision"])))
     if data.get("op") == "read":
-        return set(data) == {"op", "uuid"} and valid_uuid(data["uuid"])
+        return set(data) == {"op", "uuid"} and (valid_uuid(data["uuid"]) or sync and pack_uuid(data["uuid"]))
     if data.get("op") != "publish" or set(data) != {"op", "name", "text", "audience", "uuid", "revision"}:
         return False
     return (valid_text(data["name"], 160) and type(data["text"]) is str and
@@ -265,7 +301,7 @@ def valid_href(value):
         return False
 
 
-def valid_blocks(blocks):
+def valid_blocks(blocks, sync=False):
     """Bound the inert description vocabulary independently of the frame size."""
     if type(blocks) is not list or len(blocks) > 2048:
         return False
@@ -284,7 +320,7 @@ def valid_blocks(blocks):
                     any(run[key] is not True for key in styles.intersection(run)) or
                     len({"link", "href", "uuid"}.intersection(run)) > 1 or
                     ("href" in run and not valid_href(run["href"])) or
-                    ("uuid" in run and not valid_uuid(run["uuid"]))):
+                    ("uuid" in run and not (valid_uuid(run["uuid"]) or sync and pack_uuid(run["uuid"])))):
                 return False
         return True
 
@@ -323,7 +359,7 @@ def valid_blocks(blocks):
     return True
 
 
-def valid_document(doc, gm, detail=False):
+def valid_document(doc, gm, detail=False, *, sync=False, pack=None):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "subtype" in doc:
         keys.add("subtype")
@@ -334,7 +370,7 @@ def valid_document(doc, gm, detail=False):
         keys.update(("text", "secret"))
         if type(doc) is dict and "blocks" in doc:
             keys.add("blocks")
-            if doc.get("kind") not in ("journal", "item") or not valid_blocks(doc["blocks"]):
+            if doc.get("kind") not in ("journal", "item") or not valid_blocks(doc["blocks"], sync):
                 return False
         if type(doc) is dict and "details" in doc:
             keys.add("details")
@@ -353,7 +389,9 @@ def valid_document(doc, gm, detail=False):
                        0 <= pin[k] <= 1 for k in ("x", "y")) for pin in pins):
                 return False
     return (type(doc) is dict and set(doc) == keys and type(doc["kind"]) is str and
-            valid_uuid(doc["uuid"], doc["kind"]) and
+            (valid_uuid(doc["uuid"], doc["kind"]) if pack is None else
+             (pack_uuid(doc["uuid"], doc["kind"], pack) and not doc["managed"] and
+              not doc.get("secret") and "subtype" not in doc and not doc["links"])) and
             doc["access"] in ("owner", "observer") and type(doc["managed"]) is bool and
             (not doc["managed"] or (gm and doc["kind"] == "journal")) and
             valid_audience(doc["audience"]) and (doc["managed"] or not doc["audience"]) and
@@ -365,10 +403,44 @@ def valid_document(doc, gm, detail=False):
                             (not doc["secret"] or (gm and doc["kind"] == "journal")))))
 
 
-def valid_response(data, request, world, user, gm):
+def valid_delta(data, request, gm):
+    if (set(data) != {"op", "base", "seq", "remove", "upsert"} or
+            not sequence(data["base"]) or not sequence(data["seq"]) or
+            data["base"] != request["since"] or data["seq"] != data["base"] + 1 or
+            type(data["remove"]) is not list or type(data["upsert"]) is not list or
+            len(data["remove"]) + len(data["upsert"]) > 10000 or
+            not all(valid_uuid(key) for key in data["remove"]) or
+            not all(valid_document(d, gm) for d in data["upsert"])):
+        return False
+    keys = data["remove"] + [d["uuid"] for d in data["upsert"]]
+    return len(set(keys)) == len(keys)
+
+
+def valid_pack(data, request):
+    return (set(data) == {"op", "pack", "revision", "docs", "truncated", "unchanged"} and
+            data["op"] == "pack" and data["pack"] == request["pack"] and
+            type(data["revision"]) is str and HEX.fullmatch(data["revision"]) and
+            type(data["truncated"]) is bool and type(data["unchanged"]) is bool and
+            type(data["docs"]) is list and len(data["docs"]) <= 10000 and
+            (not data["unchanged"] or not data["docs"] and request.get("revision") == data["revision"]) and
+            all(valid_document(d, False, pack=data["pack"]) for d in data["docs"]) and
+            len({d["uuid"] for d in data["docs"]}) == len(data["docs"]))
+
+
+def valid_packs(packs):
+    return (type(packs) is list and len(packs) <= 512 and
+            all(type(p) is dict and set(p) == {"id", "name", "kind"} and
+                type(p["id"]) is str and PACK_ID.fullmatch(p["id"]) and
+                valid_text(p["name"], 160) and p["kind"] in PACK_KINDS.values() for p in packs) and
+            len({p["id"] for p in packs}) == len(packs))
+
+
+def valid_response(data, request, world, user, gm, sync=False):
     if type(data) is not dict:
         return False
     if data.get("op") == "error":
+        if sync and data == {"op": "error", "code": "stale"}:
+            return True
         return set(data) == {"op", "code"} and data["code"] in (
             "invalid", "conflict", "denied", "unavailable", "rejected", "busy")
     if request["op"] == "publish":
@@ -377,9 +449,20 @@ def valid_response(data, request, world, user, gm):
                 (not request["uuid"] or data["uuid"] == request["uuid"]) and
                 type(data["revision"]) is str and HEX.fullmatch(data["revision"]))
     if request["op"] == "read":
+        match = sync and PACK_UUID.fullmatch(request["uuid"])
         return (set(data) == {"op", "doc"} and data["op"] == "read" and
-                valid_document(data["doc"], gm, True) and data["doc"]["uuid"] == request["uuid"])
-    return (set(data) == {"op", "world", "user", "name", "gm", "players", "docs", "truncated"} and
+                valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None) and
+                data["doc"]["uuid"] == request["uuid"])
+    if request["op"] == "pack":
+        return sync and valid_pack(data, request)
+    if request["op"] == "sync" and data.get("op") == "delta":
+        return sync and valid_delta(data, request, gm)
+    keys = {"op", "world", "user", "name", "gm", "players", "docs", "truncated"}
+    if sync and "seq" in data:
+        if not sequence(data["seq"]) or not valid_packs(data.get("packs")):
+            return False
+        keys.update(("seq", "packs"))
+    return (set(data) == keys and
             data["op"] == "list" and data["world"] == world and data["user"] == user and
             valid_text(data["name"], 100) and data["gm"] is gm and type(data["truncated"]) is bool and
             type(data["players"]) is list and len(data["players"]) <= 256 and (gm or not data["players"]) and
@@ -391,25 +474,31 @@ def valid_response(data, request, world, user, gm):
 class Library:
     """One enrolled browser, at most one desktop reader and one in-flight operation."""
 
-    def __init__(self, world, module, user, gm, verifier):
+    def __init__(self, world, module, user, gm, verifier, snapshots=None):
         self.world, self.module, self.user = world, module, user
         self.gm, self.verifier = gm, verifier
+        self.grant = Grant(world, user, gm, verifier)
+        self.snapshots = snapshots
+        self.sync = False
+        self.current = None
         self.reader = None
         self.session = None
         self.pending = None
         self.timer = None
         self.invalidated = False
+        self.delta = False
         self.parts = []
 
     def matches_gm(self, secret):
-        key = f"pwq-library-v2:{self.world}:{self.user}:{secret}".encode()
-        return self.gm and hmac.compare_digest(self.verifier, hashlib.sha256(key).hexdigest())
+        return self.gm and self.grant.matches(secret)
 
     def detach(self):
         ws = self.reader
+        if self.snapshots:
+            self.snapshots.abandon_delta(self.grant)
         if self.timer:
             self.timer.cancel()
-        self.timer = self.pending = self.reader = self.session = None
+        self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
         self.invalidated = False
         return ws
@@ -423,14 +512,45 @@ class Library:
         except (ConnectionError, asyncio.TimeoutError):
             await reader.close(code=1011)
 
+    def snapshot_response(self, data):
+        store = self.snapshots
+        if data["op"] == "list":
+            store.abandon_delta(self.grant)
+            store.reconcile(self.grant, data["docs"], not data["truncated"])
+            if self.sync:
+                data["snapshots"] = True
+        elif data["op"] == "delta" and not self.invalidated:
+            store.complete_delta(self.grant, data)
+        elif data["op"] == "read":
+            doc = data["doc"]
+            store.reconcile(self.grant, [doc], False)
+            if self.pending.get("snapshot"):
+                if self.invalidated or not self.current():
+                    return {"op": "error", "code": "denied"}
+                expires = store.save(self.grant, doc)
+                if expires is None:
+                    return {"op": "error", "code": "busy"}
+                return {"op": "saved", "uuid": doc["uuid"], "expires": expires}
+        elif (data.get("code") == "denied" and self.pending["op"] == "read" and
+              snapshot_uuid(self.pending["uuid"])):
+            store.revoke(self.world, self.user)
+        return data
+
     async def receive(self, packet):
         if not self.reader or self.session != packet.get("session"):
             return  # A reply to an expired desktop connection.
         if packet.get("invalidate") is True:
+            delta = self.sync and packet.get("delta") is True
+            if self.snapshots:
+                if delta:
+                    self.snapshots.suspend(self.grant)
+                else:
+                    self.snapshots.revoke(self.world, self.user)
             if self.pending:
+                self.delta = delta and (not self.invalidated or self.delta)
                 self.invalidated = True
             else:
-                await self.forward({"op": "invalidate"})
+                await self.forward({"op": "invalidate", "delta": True} if delta else {"op": "invalidate"})
             return
         # Keep the v1 socket's 64 KiB frame limit, including before authentication.
         chunk = packet.get("chunk")
@@ -445,17 +565,20 @@ class Library:
         if len(payload.encode()) > LIBRARY_LIMIT:
             raise ValueError()
         data = json.loads(payload)
-        if not valid_response(data, self.pending, self.world, self.user, self.gm):
+        if not valid_response(data, self.pending, self.world, self.user, self.gm, self.sync):
             raise ValueError()
+        if self.snapshots:
+            data = self.snapshot_response(data)
         session = self.session
         self.timer.cancel()
         self.pending = self.timer = None
         await self.forward(data)
         if self.session == session and not self.pending and self.invalidated:
             self.invalidated = False
-            await self.forward({"op": "invalidate"})
+            await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws):
+    async def serve(self, ws, sync=False, current=None):
+        self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
         try:
@@ -464,16 +587,27 @@ class Library:
                         frame.type != aiohttp.WSMsgType.TEXT):
                     break
                 request = frame.json()
-                if not valid_request(request):
+                snapshot = (self.sync and self.snapshots and type(request) is dict and
+                            set(request) == {"op", "uuid"} and request["op"] == "snapshot" and
+                            snapshot_uuid(request["uuid"]))
+                if snapshot:
+                    request = {"op": "read", "uuid": request["uuid"]}
+                if not valid_request(request, self.sync):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
                     await self.forward({"op": "error", "code": "denied"})
                     continue
                 self.pending = {"op": request["op"], "uuid": request.get("uuid")}
+                if request["op"] in ("sync", "pack"):
+                    self.pending = request.copy()
+                if snapshot:
+                    self.pending["snapshot"] = True
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
                 envelope = {"library": 2, "session": self.session, "request": request}
+                if self.sync:
+                    envelope["sync"] = 1
                 if request["op"] == "read":
                     # Older modules ignore the capability and send plain text.
                     envelope["rich"] = 1
@@ -488,7 +622,8 @@ class Library:
 
 
 class WorldSession:
-    def __init__(self, cfg):
+    def __init__(self, cfg, snapshots=None):
+        self.snapshots = snapshots
         self.cfg = cfg
         self.gm = None
         self.roster = {}
@@ -505,6 +640,13 @@ class WorldSession:
     async def control(self, ws, user, version, packet):
         if type(packet) is not dict or packet.get("library") != 2:
             return False
+        if packet == {"library": 2, "revoke": True}:
+            if self.snapshots:
+                self.snapshots.revoke(self.cfg.world, user)
+            bridge = self.libraries.pop(ws, None)
+            if bridge and bridge.reader:
+                await bridge.detach().close(code=1008)
+            return True
         bridge = self.libraries.get(ws)
         if bridge is not None:
             await bridge.receive(packet)
@@ -514,7 +656,13 @@ class WorldSession:
             if ((gm and (type(value) is not str or not HEX.fullmatch(value))) or
                     (not gm and value is not True)):
                 raise ValueError()
-            self.libraries[ws] = Library(self.cfg.world, ws, user, gm, value if gm else version)
+            bridge = Library(self.cfg.world, ws, user, gm, value if gm else version, self.snapshots)
+            self.libraries[ws] = bridge
+            if self.snapshots:
+                for grant in self.snapshots.grants():
+                    if grant[:2] == bridge.grant[:2] and grant != bridge.grant:
+                        self.snapshots.revoke(grant.world, grant.user)
+                self.snapshots.changed()
         return True
 
     def verify(self, user, secret):
@@ -525,7 +673,16 @@ class WorldSession:
         return hmac.compare_digest(member["verifier"], digest)
 
     async def replace_roster(self, updated):
-        self.roster = updated
+        previous, self.roster = self.roster, updated
+        # A disconnected GM clears the in-memory roster, not the offline grants.
+        if self.gm and self.snapshots:
+            for grant in self.snapshots.grants():
+                if grant.world != self.cfg.world or grant.gm:
+                    continue
+                if (grant.user in previous or grant.user in updated) and (
+                        updated.get(grant.user, {}).get("verifier") != grant.verifier):
+                    self.snapshots.revoke(grant.world, grant.user)
+            self.snapshots.changed()
         invalid = []
         for group in (self.desktops, self.publishers):
             for user, (version, ws) in list(group.items()):
@@ -544,6 +701,10 @@ class WorldSession:
                 if self.gm is not None:
                     raise ValueError()
                 self.gm = ws
+                if self.snapshots:
+                    for grant in self.snapshots.grants():
+                        if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
+                            self.snapshots.revoke(grant.world, grant.user)
                 await ws.send_json({"ready": True, "library": 2})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
@@ -600,7 +761,9 @@ class WorldSession:
 class Relay:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.worlds = {item.world: WorldSession(item) for item in cfg.worlds}
+        self.offline = {}
+        self.snapshots = SnapshotStore(cfg, self.recheck_offline) if cfg.snapshots else None
+        self.worlds = {item.world: WorldSession(item, self.snapshots) for item in cfg.worlds}
         self.sockets = set()
         self.limits = AuthLimits(cfg)
         self.pending = 0
@@ -728,31 +891,104 @@ class Relay:
                    for user in world.roster if world.verify(user, secret)]
         return matches[0] if len(matches) == 1 else None
 
-    def library_match(self, secret):
-        # Count even offline player browsers. A reused token must never resolve
-        # to a more privileged account, or fall through to an unrelated world.
+    def registrations(self, secret):
+        # Even a disconnected player publisher counts for ambiguity checks.
         if any(hmac.compare_digest(secret, w.gm_secret) for w in self.cfg.worlds):
             raise web.HTTPForbidden()
-        online = [w for w in self.worlds.values() if w.gm and not w.gm.closed]
-        if not online:
-            raise web.HTTPServiceUnavailable()
-        matches = []
-        for world in online:
+        matches = {}
+        for world in self.worlds.values():
+            if not world.gm or world.gm.closed:
+                continue
             gm = world.libraries.get(world.gm)
             if gm and gm.matches_gm(secret):
-                matches.append(gm)
-            for user in world.roster:
+                matches[gm.grant] = gm
+            for user, member in world.roster.items():
                 if world.verify(user, secret):
                     publisher = world.publishers.get(user)
-                    matches.append(world.libraries.get(publisher[1]) if publisher else None)
+                    grant = Grant(world.cfg.world, user, False, member["verifier"])
+                    matches[grant] = world.libraries.get(publisher[1]) if publisher else None
+        return matches
+
+    def library_match(self, secret, current=None):
+        matches = self.registrations(secret)
+        if not any(w.gm and not w.gm.closed for w in self.worlds.values()):
+            raise web.HTTPServiceUnavailable()
         if len(matches) != 1:
             raise web.HTTPForbidden()
-        bridge = matches[0]
+        grant, bridge = next(iter(matches.items()))
+        if self.snapshots and self.snapshots.matches(secret) - {grant}:
+            raise web.HTTPForbidden()
         if not bridge or bridge.module.closed:
             raise web.HTTPBadGateway()
-        if bridge.reader:
+        if bridge.reader and bridge is not current:
             raise web.HTTPConflict()
         return bridge
+
+    def offline_match(self, secret):
+        if not self.snapshots:
+            raise web.HTTPForbidden()
+        grants = self.snapshots.matches(secret)
+        if len(grants) != 1 or self.registrations(secret).keys() - grants:
+            raise web.HTTPForbidden()
+        grant = next(iter(grants))
+        if grant in self.offline:
+            raise web.HTTPConflict()
+        return grant
+
+    def recheck_offline(self, world=None, user=None):
+        for grant, (ws, valid) in list(self.offline.items()):
+            if (world, user) == grant[:2] or not valid():
+                del self.offline[grant]
+                asyncio.create_task(ws.close(code=1008))
+
+    async def serve_offline(self, ws, grant, secret):
+        store = self.snapshots
+        expires = store.expires(grant)
+
+        def valid():
+            return (time.time() < expires and store.matches(secret) == {grant} and
+                    not self.registrations(secret).keys() - {grant})
+
+        self.offline[grant] = ws, valid
+        timer = asyncio.get_running_loop().call_later(
+            max(0, expires - time.time()), lambda: asyncio.create_task(ws.close(code=1008)))
+        try:
+            async for frame in ws:
+                if (self.offline.get(grant) != (ws, valid) or not valid() or
+                        frame.type != aiohttp.WSMsgType.TEXT):
+                    break
+                request = frame.json()
+                if request == {"op": "clear"}:
+                    del self.offline[grant]
+                    # A live read already in flight must not restore a just-cleared copy.
+                    live = self.registrations(secret).get(grant)
+                    if live and live.pending and live.pending.get("snapshot"):
+                        live.invalidated = True
+                    store.revoke(grant.world, grant.user)
+                    await asyncio.wait_for(ws.send_json({"op": "cleared"}), 5)
+                    break
+                listing = request == {"op": "list"}
+                if listing or (valid_request(request) and request["op"] == "read" and
+                               snapshot_uuid(request["uuid"])):
+                    docs = store.load(grant, request.get("uuid"))
+                    if docs is None or not all(valid_document(doc, False, not listing) for doc in docs):
+                        store.revoke(grant.world, grant.user)
+                        break
+                    if listing:
+                        data = {"op": "list", "world": grant.world, "user": grant.user,
+                                "name": grant.user, "gm": False, "players": [], "docs": docs,
+                                "truncated": False, "offline": True, "snapshots": True, "expires": expires}
+                    else:
+                        data = {"op": "read", "doc": docs[0]} if docs else {"op": "error", "code": "denied"}
+                else:
+                    data = {"op": "error", "code": "denied"}
+                if time.time() >= expires:
+                    break
+                await asyncio.wait_for(ws.send_json(data, dumps=encode), 5)
+        finally:
+            timer.cancel()
+            if self.offline.get(grant) == (ws, valid):
+                del self.offline[grant]
 
     async def library(self, request):
         if "Origin" in request.headers:
@@ -760,14 +996,27 @@ class Relay:
         secret = self.bearer(request)
         if request.headers.getall(PROTOCOL_HEADER, []) != ["2"]:
             raise web.HTTPUpgradeRequired()
-        bridge = self.library_match(secret)
+        sync = request.headers.getall("X-PWQ-Library", []) == ["sync1"]
+        offline = request.headers.getall("X-PWQ-Offline", [])
+        if offline and (offline != ["1"] or not sync):
+            raise web.HTTPBadRequest()
+        match = self.offline_match if offline else self.library_match
+        bridge = match(secret)
         ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=262144, timeout=2)
         await ws.prepare(request)
         self.sockets.add(ws)
         try:
-            if self.library_match(secret) is not bridge:
+            if match(secret) != bridge:
                 raise ValueError()
-            await bridge.serve(ws)
+            if offline:
+                await self.serve_offline(ws, bridge, secret)
+            else:
+                def current():
+                    try:
+                        return self.library_match(secret, bridge) is bridge and not ws.closed
+                    except web.HTTPException:
+                        return False
+                await bridge.serve(ws, sync, current)
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:
@@ -814,6 +1063,20 @@ class Relay:
             await ws.close()
         return ws
 
+    async def snapshot_cleanup(self, _):
+        async def prune():
+            while True:
+                await asyncio.sleep(60)
+                self.snapshots.purge()
+
+        task = asyncio.create_task(prune())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.snapshots.close()
+
     async def shutdown(self, _):
         await asyncio.gather(*(ws.close(code=1001) for ws in tuple(self.sockets)), return_exceptions=True)
 
@@ -831,6 +1094,8 @@ def application(config):
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),
                     web.get("/v2/library", relay.library, allow_head=False)])
+    if relay.snapshots:
+        app.cleanup_ctx.append(relay.snapshot_cleanup)
     app.on_shutdown.append(relay.shutdown)
     return app
 
@@ -839,12 +1104,23 @@ def main():
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("config", type=Path, nargs="?", default=Path("config.yaml"))
     parser.add_argument("--listen", help="Override config listen address, e.g. inside a container")
+    parser.add_argument("--clear-snapshots", nargs=2, metavar=("WORLD", "USER"),
+                        help="Delete a user's saved copies with the relay stopped and exit")
     args = parser.parse_args()
     path = args.config
     try:
         cfg = Config.read(path)
     except (TypeError, ValueError, yaml.YAMLError, OSError):
         raise SystemExit("Invalid relay config. Check the example and the quoted GM key.") from None
+    if args.clear_snapshots:
+        if not cfg.snapshots or not all(valid_id(value) for value in args.clear_snapshots):
+            raise SystemExit("Configure snapshots and supply a world and user ID.")
+        store = SnapshotStore(cfg)
+        try:
+            store.revoke(*args.clear_snapshots)
+        finally:
+            store.close()
+        return
     # Missing or broken certificate files are fatal. Never silently downgrade.
     web.run_app(application(cfg), host=args.listen or cfg.listen, port=cfg.port,
                 ssl_context=cfg.tls_context(path.parent), access_log=None,

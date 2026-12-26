@@ -8,7 +8,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTS = ("main.mjs", "events.mjs", "library.mjs", "packs.mjs")
-RELAY = ("README.md", "relay/config.example.yaml", "relay/requirements.txt",
+RELAY = ("README.md", "SNAPSHOTS.md", "relay/config.example.yaml", "relay/requirements.txt",
+         "relay/snapshots.py", "relay/compose.snapshots.yaml", "tests/test_snapshots.py",
          "relay/server.py", "relay/test_server.py", "relay/Containerfile", "relay/.dockerignore",
          "relay/compose.yaml", "tests/container.sh", "package.py", "module/module.json",
          *("module/" + name for name in SCRIPTS))

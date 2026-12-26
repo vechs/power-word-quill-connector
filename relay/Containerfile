@@ -3,8 +3,10 @@ LABEL org.opencontainers.image.title="PW: Quill (Relay)"
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
-COPY server.py .
+COPY server.py snapshots.py .
 USER 65532:65532
 EXPOSE 8080
-ENTRYPOINT ["python", "-I", "-B", "-u", "/app/server.py"]
+# Import the bundled module from the root-owned script directory. Ignore
+# Python environment overrides and per-user packages.
+ENTRYPOINT ["python", "-E", "-s", "-B", "-u", "/app/server.py"]
 CMD ["/config/config.yaml", "--listen", "0.0.0.0"]

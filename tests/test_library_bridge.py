@@ -28,8 +28,8 @@ class LibraryBridge(test_server.RelayFixture):
                 self.node.kill()
                 await self.node.wait()
 
-    async def exchange(self, uuid=None):
-        request = {"op": "read", "uuid": uuid} if uuid else {"op": "list"}
+    async def exchange(self, uuid=None, request=None):
+        request = request or ({"op": "read", "uuid": uuid} if uuid else {"op": "list"})
         await self.reader.send_json(request)
         packet = await self.publisher.receive_json(timeout=5)
         self.assertEqual(packet["request"], request)
@@ -50,6 +50,28 @@ class LibraryBridge(test_server.RelayFixture):
                 break
         result = await self.reader.receive_json(timeout=5)
         return result, frames
+
+    async def test_negotiated_directory_and_pack(self):
+        await self.reader.close()
+        headers = {**test_server.bearer(test_server.ONE), "X-PWQ-Library": "sync1", "X-Call-Notes-Protocol": "2"}
+        self.reader = await self.client.ws_connect("/v2/library", headers=headers)
+        self.addAsyncCleanup(self.reader.close)
+        await self.publisher.receive_json(timeout=5)  # old session detached
+        listing, _ = await self.exchange()
+        self.assertEqual(listing["packs"], [{"id": "world.guide", "name": "Guide", "kind": "item"}])
+        delta, _ = await self.exchange(request={"op": "sync", "since": listing["seq"]})
+        self.assertEqual(delta, {"op": "delta", "base": 1, "seq": 2, "remove": [], "upsert": []})
+        pack = {"op": "pack", "pack": "world.guide"}
+        first, _ = await self.exchange(request=pack)
+        uuid = first["docs"][0]["uuid"]
+        self.assertEqual(uuid, "Compendium.world.guide.Item.key")
+        reused, _ = await self.exchange(request={**pack, "revision": first["revision"]})
+        self.assertTrue(reused["unchanged"])
+        self.assertEqual(reused["docs"], [])
+        opened, _ = await self.exchange(uuid)
+        self.assertIn("An engraved key.", opened["doc"]["text"])
+        fresh, _ = await self.exchange(request={"op": "sync", "since": 10})
+        self.assertEqual(fresh["op"], "list")
 
     async def test_rich_quest_item_and_revoked_access(self):
         listing, _ = await self.exchange()

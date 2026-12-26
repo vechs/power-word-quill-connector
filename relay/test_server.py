@@ -14,7 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 from multidict import CIMultiDict
 
-from server import AuthLimits, Config, World, application, valid_document, valid_event
+from server import AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response
 
 ORIGIN = "https://table.example.org"
 GM = "a" * 64
@@ -51,6 +51,39 @@ class Configuration(unittest.TestCase):
             self.assertTrue(valid_document(page, gm, detail=True))
             for patch in [{"managed": True}, {"subtype": "shop"}, {"secret": "Secret"}, {"flags": {}}]:
                 self.assertFalse(valid_document({**page, **patch}, gm, detail=True))
+
+    def test_sync_requires_negotiation_and_consecutive_batches(self):
+        request = {"op": "sync", "since": 5}
+        self.assertFalse(valid_request(request))
+        self.assertTrue(valid_request(request, True))
+        for value in (False, True, 0, -1, 1.5, 2**53):
+            self.assertFalse(valid_request({**request, "since": value}, True))
+        delta = {"op": "delta", "base": 5, "seq": 6, "remove": ["Item.key"], "upsert": []}
+        self.assertTrue(valid_response(delta, request, "world", "a", False, True))
+        self.assertFalse(valid_response(delta, request, "world", "a", False))
+        for override in ({"seq": 7}, {"base": 4}, {"remove": ["Item.key"] * 2},
+                         {"remove": ["Compendium.world.gear.Item.key"]}, {"upsert": [{"name": "Key"}]}):
+            self.assertFalse(valid_response({**delta, **override}, request, "world", "a", False, True))
+
+    def test_pack_replies_bind_scope_revision_and_read_only_data(self):
+        request = {"op": "pack", "pack": "world.guide", "revision": "a"*64}
+        self.assertFalse(valid_request(request))
+        self.assertTrue(valid_request(request, True))
+        doc = {"uuid": "Compendium.world.guide.Item.key", "kind": "item", "name": "Key",
+               "parent": "Guide", "managed": False, "audience": [], "links": [],
+               "revision": "b"*64, "access": "observer"}
+        index = {**request, "docs": [doc], "unchanged": False, "truncated": False}
+        self.assertTrue(valid_response(index, request, "world", "a", True, True))
+        for override in ({"docs": [doc, doc]}, {"docs": [{**doc, "text": "Private"}]},
+                         {"pack": "world.other"}, {"unchanged": True},
+                         {"unchanged": True, "docs": [], "revision": "d"*64}):
+            self.assertFalse(valid_response({**index, **override}, request, "world", "a", True, True))
+        read = {"op": "read", "uuid": doc["uuid"]}
+        self.assertFalse(valid_request(read))
+        self.assertTrue(valid_request(read, True))
+        for override in ({"managed": True}, {"secret": "Hidden"}, {"links": ["Actor.member"]}):
+            reply = {"op": "read", "doc": {**doc, "text": "Map", "secret": "", **override}}
+            self.assertFalse(valid_response(reply, read, "world", "a", True, True))
 
     def test_library_read_allows_only_bounded_description_data(self):
         item = {"uuid": "Actor.guard.Item.key", "kind": "item", "name": "Key", "parent": "Guard",

@@ -1,0 +1,10 @@
+# Optional overlay. Create this directory as the relay user with mode 0700.
+services:
+  call-notes-relay:
+    volumes:
+      - type: bind
+        source: ./snapshots
+        target: /snapshots
+        bind:
+          create_host_path: false
+          selinux: Z

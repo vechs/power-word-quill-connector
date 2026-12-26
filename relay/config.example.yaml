@@ -16,6 +16,12 @@ auth_global_per_minute: 600
 # ensure it sets X-Forwarded-For. The relay uses the last address only.
 trusted_proxies: []
 
+# Optional read-only offline library. Omit to disable (default). Use a private
+# directory owned by the relay. See SNAPSHOTS.md before enabling storage.
+# snapshots:
+#   path: /snapshots/library.sqlite3
+#   ttl_seconds: 86400
+
 # For direct TLS, supply BOTH paths (relative to this file or absolute).
 # tls_certificate: fullchain.pem
 # tls_key: privkey.pem

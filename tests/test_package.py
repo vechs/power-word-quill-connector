@@ -58,6 +58,8 @@ class Package(unittest.TestCase):
                 for name in package.SCRIPTS:
                     self.assertEqual(release.read(name), manual.read("power-word-quill-connector/" + name))
             with ZipFile(root / "call-notes-relay.zip") as relay:
+                for entry in ("relay/snapshots.py", "relay/compose.snapshots.yaml", "SNAPSHOTS.md"):
+                    self.assertIn(entry,relay.namelist())
                 self.assertFalse(any(Path(name).name in (".env", "config.yaml") for name in relay.namelist()))
 
     def test_invalid_origin(self):
