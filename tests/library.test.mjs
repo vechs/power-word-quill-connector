@@ -493,3 +493,35 @@ test("a GM selects one available scene level, including its own pins, without ch
   assert.equal(deniedArtwork.map, undefined);
   assert.equal(deniedArtwork.levels, undefined);
 });
+
+test("system stat adapters are numeric and limited to the appropriate game and grant", async () => {
+  const { game, run } = fixture();
+  const item = game.items[0], actor = game.actors[0];
+  const read = async doc => (await run({ op: "read", uuid: doc.uuid }, 1, { layout: 1 })).doc;
+  const values = async doc => Object.fromEntries((await read(doc)).details.map(d => [d.label, d.value]));
+  item.system = { range: { value: 20, long: 60, reach: 5, units: "ft" }, armor: { value: 15 },
+    hp: { value: 10, max: 20 }, hardness: 5, actions: { value: 2 }, description: { gm: "Private" } };
+  actor.system = { attributes: { prof: 3, classDC: { value: 18 }, movement: { fly: 30, swim: 0, climb: "Private" } },
+    skills: { prc: { passive: 14 } }, resources: { focus: { value: 1, max: 2 } } };
+  assert.equal((await read(item)).details, undefined);
+  game.system = { id: "dnd5e" };
+  assert.deepEqual(await values(item), { Range: "20 / 60 ft", Reach: "5 ft", "Armour class": "15" });
+  assert.equal((await read(actor)).details, undefined);
+  actor.testUserPermission = () => true;
+  actor.getUserLevel = () => 3;
+  assert.deepEqual(await values(actor), { Proficiency: "3", "Passive perception": "14", Fly: "30" });
+  item.system.range.units = "Private";
+  item.system.range.long = "@formula";
+  item.system.armor.value = "[[1d20]]";
+  assert.deepEqual(await values(item), { Range: "20", Reach: "5" });
+  game.system.id = "pf2e";
+  assert.deepEqual(await values(item), { Hardness: "5", "Hit points": "10 / 20", Actions: "2" });
+  assert.deepEqual(await values(actor), { "Class DC": "18", Focus: "1 / 2" });
+  for (const uncertain of [{ identification: {} }, { identified: "unknown" }, { identified: { value: null } }]) {
+    Object.assign(item.system, uncertain);
+    assert.equal((await run({ op: "read", uuid: item.uuid })).code, "denied");
+    assert.ok(!(await run({ op: "list" })).docs.some(row => row.uuid === item.uuid));
+    delete item.system.identification;
+    delete item.system.identified;
+  }
+});

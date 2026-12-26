@@ -42,14 +42,6 @@ function current(gm) {
   return game.user?.active === true && (gm ? fullGM() : game.user.isGM === false && !!game.users.activeGM);
 }
 
-function publicItem(item) {
-  const known = item.system?.identified;
-  // Some systems have no identification mechanic. An existing but
-  // unrecognised identification field is insufficient to disclose a name.
-  return identified(item) && (known === undefined || known === true || known?.value === true) &&
-    (item.system?.identification === undefined || item.system.identification?.status === "identified");
-}
-
 export function packList(gm, onTruncated) {
   const packs = [];
   if (!current(gm)) return packs;
@@ -73,7 +65,7 @@ function entryRow(pack, info, entry, gm, ownsPack = granted(pack, gm, CONST.DOCU
   const { INHERIT, OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   const id = entry?._id;
   if (typeof id !== "string" || !ID.test(id) || enrich.test(id) || entry.visible === false ||
-      pack.invalidDocumentIds?.has(id) || (info.kind === "item" && !publicItem(entry))) return;
+      pack.invalidDocumentIds?.has(id) || (info.kind === "item" && !identified(entry))) return;
   const permission = entry.ownership?.[game.user.id] ?? entry.ownership?.default;
   if (!gm && permission !== undefined && permission !== INHERIT &&
       permission !== OBSERVER && permission !== OWNER) return;
@@ -143,7 +135,7 @@ function childOf(child, parent, type, gm) {
 function inventory(doc, gm) {
   const names = [];
   for (const item of doc.items ?? []) {
-    if (!childOf(item, doc, "Item", gm) || !publicItem(item)) continue;
+    if (!childOf(item, doc, "Item", gm) || !identified(item)) continue;
     const name = title(item.name);
     if (name) names.push(name);
     if (names.length >= 512) break;
@@ -239,7 +231,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   if (!valid() || pack.index !== populated || !doc || doc.uuid !== row.uuid || doc.id !== target.id || doc.documentName !== target.type ||
       doc.pack !== id || !doc.inCompendium || !granted(doc, gm, row.access === "owner" ? OWNER : OBSERVER) ||
       title(doc.name) !== row.name ||
-      (row.kind === "item" && !publicItem(doc))) return denied();
+      (row.kind === "item" && !identified(doc))) return denied();
   const fresh = pack.index.get(target.id), checked = entryRow(pack, info, fresh, gm);
   if (!checked || version(checked, fresh) !== input || (Number.isFinite(fresh._stats?.modifiedTime) &&
       fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();

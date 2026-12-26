@@ -52,9 +52,12 @@ function permitted(doc, gm) {
 }
 
 function identified(item) {
-  const status = item.system?.identification?.status;
-  return item.isIdentified !== false && item.system?.identified !== false &&
-    item.system?.identified?.value !== false && (status === undefined || status === "identified");
+  // Systems without identification are supported. A present but unrecognised
+  // identification state cannot disclose a title or detail to an observer.
+  const known = item.system?.identified;
+  return (item.isIdentified === undefined || item.isIdentified === true) &&
+    (known === undefined || known === true || known?.value === true) &&
+    (item.system?.identification === undefined || item.system.identification?.status === "identified");
 }
 
 const blockTags = new Set("P DIV H1 H2 H3 H4 H5 H6 BR UL OL LI BLOCKQUOTE HR TABLE THEAD TBODY TFOOT TR TH TD PRE SECTION".split(" "));
@@ -422,6 +425,23 @@ function itemBody(item, resolve) {
   if (numeric(price)) detail("Price", [price, label(system.price?.denomination, 20)].join(" "));
   else detail("Price", ["pp", "gp", "ep", "sp", "cp"].filter(k => numeric(price?.[k]) && price[k] > 0)
     .map(k => price[k] + " " + k).join(", "));
+  // Runtime display numbers only. A formula string (including a spell's
+  // descriptive range) is not a numeric stat. Do not evaluate it.
+  if (game.system?.id === "dnd5e") {
+    const range = system.range;
+    const unit = ["ft", "mi", "m", "km"].includes(range?.units) ? " " + range.units : "";
+    if (numeric(range?.value) && range.value > 0) {
+      const long = numeric(range.long) && range.long > range.value ? " / " + range.long : "";
+      detail("Range", range.value + long + unit);
+    }
+    if (numeric(range?.reach) && range.reach > 0) detail("Reach", range.reach + unit);
+    if (numeric(system.armor?.value) && system.armor.value > 0) detail("Armour class", system.armor.value);
+  } else if (game.system?.id === "pf2e") {
+    const { hardness, hp, actions } = system;
+    if (numeric(hardness) && hardness > 0) detail("Hardness", hardness);
+    if (numeric(hp?.value) && numeric(hp.max) && hp.max > 0) detail("Hit points", hp.value + " / " + hp.max);
+    if (Number.isInteger(actions?.value) && [1, 2, 3].includes(actions.value)) detail("Actions", actions.value);
+  }
   if (details.length) body.details = details;
   return body;
 }
@@ -456,6 +476,18 @@ export function actorDetails(actor) {
   }
   for (const key of ["fortitude", "reflex", "will"]) {
     add(key[0].toUpperCase() + key.slice(1), s.saves?.[key]);
+  }
+  if (game.system?.id === "dnd5e") {
+    add("Proficiency", a.prof);
+    add("Passive perception", s.skills?.prc?.passive);
+    for (const key of ["fly", "climb", "swim", "burrow"]) {
+      const movement = a.movement?.[key];
+      if (Number.isFinite(movement) && movement > 0) add(key[0].toUpperCase() + key.slice(1), movement);
+    }
+  } else if (game.system?.id === "pf2e") {
+    add("Class DC", a.classDC);
+    const focus = s.resources?.focus;
+    if (Number.isFinite(focus?.max) && focus.max > 0) add("Focus", focus, focus.max);
   }
   return details;
 }
