@@ -118,7 +118,7 @@ def limited(seconds):
 
 
 class AuthLimits:
-    """Bound all three handshake paths together, before reads or token checks."""
+    """Bound all handshake paths together, before reads or token checks."""
 
     def __init__(self, cfg):
         self.proxies = {ip_address(addr) for addr in cfg.trusted_proxies}
@@ -206,6 +206,197 @@ def parse_roster(packet):
     return by_id
 
 
+# Library traffic is independent of the v1 event stream. The authenticated
+# Foundry tab remains the only source of document data and write decisions.
+LIBRARY_LIMIT = 4 * 1024 * 1024
+DOCUMENT_TYPES = {
+    "actor": re.compile(rf"Actor\.{ID.pattern}"),
+    "item": re.compile(rf"(?:Actor\.{ID.pattern}\.)?Item\.{ID.pattern}"),
+    "scene": re.compile(rf"Scene\.{ID.pattern}"),
+    "journal": re.compile(rf"JournalEntry\.{ID.pattern}\.JournalEntryPage\.{ID.pattern}"),
+}
+
+
+def valid_uuid(value, kind=None):
+    if type(value) is not str:
+        return False
+    if kind is not None:
+        return type(kind) is str and kind in DOCUMENT_TYPES and bool(DOCUMENT_TYPES[kind].fullmatch(value))
+    return any(pattern.fullmatch(value) for pattern in DOCUMENT_TYPES.values())
+
+
+def valid_audience(ids):
+    return ids == ["*"] or (type(ids) is list and len(ids) <= 256 and
+                            all(valid_id(value) for value in ids) and len(set(ids)) == len(ids))
+
+
+def valid_request(data):
+    if type(data) is not dict:
+        return False
+    if data == {"op": "list"}:
+        return True
+    if data.get("op") == "read":
+        return set(data) == {"op", "uuid"} and valid_uuid(data["uuid"])
+    if data.get("op") != "publish" or set(data) != {"op", "name", "text", "audience", "uuid", "revision"}:
+        return False
+    return (valid_text(data["name"], 160) and type(data["text"]) is str and
+            0 < len(data["text"]) <= 32768 and data["text"].strip() and
+            not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", data["text"]) and
+            valid_audience(data["audience"]) and
+            ((data["uuid"] == "" and data["revision"] == "") or
+             (valid_uuid(data["uuid"], "journal") and
+              type(data["revision"]) is str and HEX.fullmatch(data["revision"]))))
+
+
+def valid_document(doc, gm, detail=False):
+    keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
+    if type(doc) is dict and "subtype" in doc:
+        keys.add("subtype")
+        if (doc.get("kind") != "journal" or doc.get("managed") or doc.get("secret") or
+                doc["subtype"] not in ("journalentry", "person", "place", "poi", "organization", "quest", "event")):
+            return False
+    if detail:
+        keys.update(("text", "secret"))
+        if type(doc) is dict and doc.get("kind") == "scene":
+            keys.add("pins")
+            pins = doc.get("pins")
+            if type(pins) is not list or len(pins) > 512 or type(doc.get("links")) is not list:
+                return False
+            if not all(type(pin) is dict and set(pin) == {"uuid", "x", "y"} and
+                       pin["uuid"] in doc["links"] and all(type(pin[k]) in (int, float) and
+                       0 <= pin[k] <= 1 for k in ("x", "y")) for pin in pins):
+                return False
+    return (type(doc) is dict and set(doc) == keys and type(doc["kind"]) is str and
+            valid_uuid(doc["uuid"], doc["kind"]) and
+            doc["access"] in ("owner", "observer") and type(doc["managed"]) is bool and
+            (not doc["managed"] or (gm and doc["kind"] == "journal")) and
+            valid_audience(doc["audience"]) and (doc["managed"] or not doc["audience"]) and
+            valid_text(doc["name"], 160) and (doc["parent"] == "" or valid_text(doc["parent"], 160)) and
+            type(doc["revision"]) is str and HEX.fullmatch(doc["revision"]) and
+            type(doc["links"]) is list and len(doc["links"]) <= 512 and
+            all(valid_uuid(u) for u in doc["links"]) and
+            (not detail or (type(doc["text"]) is str and type(doc["secret"]) is str and (gm or not doc["secret"]))))
+
+
+def valid_response(data, request, world, user, gm):
+    if type(data) is not dict:
+        return False
+    if data.get("op") == "error":
+        return set(data) == {"op", "code"} and data["code"] in (
+            "invalid", "conflict", "denied", "unavailable", "rejected", "busy")
+    if request["op"] == "publish":
+        return (gm and set(data) == {"op", "uuid", "revision"} and data["op"] == "published" and
+                valid_uuid(data["uuid"], "journal") and
+                (not request["uuid"] or data["uuid"] == request["uuid"]) and
+                type(data["revision"]) is str and HEX.fullmatch(data["revision"]))
+    if request["op"] == "read":
+        return (set(data) == {"op", "doc"} and data["op"] == "read" and
+                valid_document(data["doc"], gm, True) and data["doc"]["uuid"] == request["uuid"])
+    return (set(data) == {"op", "world", "user", "name", "gm", "players", "docs", "truncated"} and
+            data["op"] == "list" and data["world"] == world and data["user"] == user and
+            valid_text(data["name"], 100) and data["gm"] is gm and type(data["truncated"]) is bool and
+            type(data["players"]) is list and len(data["players"]) <= 256 and (gm or not data["players"]) and
+            all(type(p) is dict and set(p) == {"id", "name"} and valid_id(p["id"]) and
+                valid_text(p["name"]) for p in data["players"]) and
+            type(data["docs"]) is list and len(data["docs"]) <= 10000 and all(valid_document(d, gm) for d in data["docs"]))
+
+
+class Library:
+    """One enrolled browser, at most one desktop reader and one in-flight operation."""
+
+    def __init__(self, world, module, user, gm, verifier):
+        self.world, self.module, self.user = world, module, user
+        self.gm, self.verifier = gm, verifier
+        self.reader = None
+        self.session = None
+        self.pending = None
+        self.timer = None
+        self.invalidated = False
+        self.parts = []
+
+    def matches_gm(self, secret):
+        key = f"pwq-library-v2:{self.world}:{self.user}:{secret}".encode()
+        return self.gm and hmac.compare_digest(self.verifier, hashlib.sha256(key).hexdigest())
+
+    def detach(self):
+        ws = self.reader
+        if self.timer:
+            self.timer.cancel()
+        self.timer = self.pending = self.reader = self.session = None
+        self.parts.clear()
+        self.invalidated = False
+        return ws
+
+    async def forward(self, data):
+        reader = self.reader
+        if not reader or reader.closed:
+            return
+        try:
+            await asyncio.wait_for(reader.send_json(data, dumps=encode), 5)
+        except (ConnectionError, asyncio.TimeoutError):
+            await reader.close(code=1011)
+
+    async def receive(self, packet):
+        if not self.reader or self.session != packet.get("session"):
+            return  # A reply to an expired desktop connection.
+        if packet.get("invalidate") is True:
+            if self.pending:
+                self.invalidated = True
+            else:
+                await self.forward({"op": "invalidate"})
+            return
+        # Keep the v1 socket's 64 KiB frame limit, including before authentication.
+        chunk = packet.get("chunk")
+        if (not self.pending or type(chunk) is not str or not 0 < len(chunk) <= 8192 or
+                len(self.parts) >= 514 or type(packet.get("last")) is not bool):
+            raise ValueError()
+        self.parts.append(chunk)
+        if not packet["last"]:
+            return
+        payload = "".join(self.parts)
+        self.parts.clear()
+        if len(payload.encode()) > LIBRARY_LIMIT:
+            raise ValueError()
+        data = json.loads(payload)
+        if not valid_response(data, self.pending, self.world, self.user, self.gm):
+            raise ValueError()
+        session = self.session
+        self.timer.cancel()
+        self.pending = self.timer = None
+        await self.forward(data)
+        if self.session == session and not self.pending and self.invalidated:
+            self.invalidated = False
+            await self.forward({"op": "invalidate"})
+
+    async def serve(self, ws):
+        self.reader = ws
+        self.session = secrets.token_hex(16)
+        try:
+            async for frame in ws:
+                if (self.reader is not ws or self.module.closed or self.pending or
+                        frame.type != aiohttp.WSMsgType.TEXT):
+                    break
+                request = frame.json()
+                if not valid_request(request):
+                    await self.forward({"op": "error", "code": "invalid"})
+                    continue
+                if request["op"] == "publish" and not self.gm:
+                    await self.forward({"op": "error", "code": "denied"})
+                    continue
+                self.pending = {"op": request["op"], "uuid": request.get("uuid")}
+                self.timer = asyncio.get_running_loop().call_later(
+                    120, lambda: asyncio.create_task(ws.close(code=1008)))
+                await asyncio.wait_for(self.module.send_json(
+                    {"library": 2, "session": self.session, "request": request}, dumps=encode), 5)
+        finally:
+            if self.reader is ws:
+                session = self.session
+                self.detach()
+                if not self.module.closed:
+                    await asyncio.wait_for(self.module.send_json(
+                        {"library": 2, "session": session, "close": True}), 3)
+
+
 class WorldSession:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -214,6 +405,27 @@ class WorldSession:
         self.tickets = {}
         self.publishers = {}
         self.desktops = {}
+        self.libraries = {}
+
+    def revoke(self, module, invalid):
+        bridge = self.libraries.pop(module, None)
+        if bridge and bridge.reader:
+            invalid.append(bridge.detach())
+
+    async def control(self, ws, user, version, packet):
+        if type(packet) is not dict or packet.get("library") != 2:
+            return False
+        bridge = self.libraries.get(ws)
+        if bridge is not None:
+            await bridge.receive(packet)
+        else:
+            gm = version is None
+            value = packet.get("enable")
+            if ((gm and (type(value) is not str or not HEX.fullmatch(value))) or
+                    (not gm and value is not True)):
+                raise ValueError()
+            self.libraries[ws] = Library(self.cfg.world, ws, user, gm, value if gm else version)
+        return True
 
     def verify(self, user, secret):
         member = self.roster.get(user)
@@ -230,34 +442,39 @@ class WorldSession:
                 if updated.get(user, {}).get("verifier") != version:
                     del group[user]
                     invalid.append(ws)
+                    self.revoke(ws, invalid)
         if not self.gm:
             self.tickets.clear()
         await asyncio.shield(asyncio.gather(*(ws.close(code=1008) for ws in invalid), return_exceptions=True))
 
     async def serve_module(self, ws, principal):
         try:
-            if principal is None:
+            user, version = principal
+            if version is None:
                 if self.gm is not None:
                     raise ValueError()
                 self.gm = ws
-                await ws.send_json({"ready": True})
+                await ws.send_json({"ready": True, "library": 2})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
-                    await self.replace_roster(parse_roster(frame.json()))
+                    packet = frame.json()
+                    if not await self.control(ws, user, version, packet):
+                        await self.replace_roster(parse_roster(packet))
             else:
-                user, version = principal
                 if user in self.publishers or self.roster.get(user, {}).get("verifier") != version:
                     raise ValueError()
                 self.publishers[user] = (version, ws)
-                await ws.send_json({"ready": True, "listening": user in self.desktops})
+                await ws.send_json({"ready": True, "library": 2, "listening": user in self.desktops})
                 async for frame in ws:
-                    if frame.type != aiohttp.WSMsgType.TEXT or len(frame.data) > 16384:
+                    if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     if self.publishers.get(user) != (version, ws):
                         break
                     event = frame.json()
-                    if not valid_event(event):
+                    if await self.control(ws, user, version, event):
+                        continue
+                    if len(frame.data) > 16384 or not valid_event(event):
                         raise ValueError()
                     desktop = self.desktops.get(user)
                     if desktop and desktop[0] == version:
@@ -266,6 +483,8 @@ class WorldSession:
                         except (ConnectionError, asyncio.TimeoutError):
                             await desktop[1].close(code=1011)
         finally:
+            invalid = []
+            self.revoke(ws, invalid)
             if self.gm is ws:
                 self.gm = None
                 await self.replace_roster({})
@@ -276,7 +495,8 @@ class WorldSession:
                         # Never leave a connected indicator on a silent recorder.
                         desktop = self.desktops.pop(user, None)
                         if desktop:
-                            await desktop[1].close(code=1008)
+                            invalid.append(desktop[1])
+            await asyncio.gather(*(sock.close(code=1008) for sock in invalid), return_exceptions=True)
 
     async def notify(self, user, enabled):
         if user in self.publishers:
@@ -297,7 +517,7 @@ class Relay:
 
     @web.middleware
     async def guard(self, request, handler):
-        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events"):
+        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v2/library"):
             self.limits.check(self.limits.source(request), time.monotonic())
         if request.query_string:
             raise web.HTTPBadRequest()
@@ -306,8 +526,8 @@ class Relay:
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
         # from transport failures, including when rejected before authentication.
-        if request.path in ("/v1/ticket", "/v1/events"):
-            response.headers[PROTOCOL_HEADER] = str(PROTOCOL)
+        if request.path in ("/v1/ticket", "/v1/events", "/v2/library"):
+            response.headers[PROTOCOL_HEADER] = "2" if request.path == "/v2/library" else str(PROTOCOL)
             response.headers["Cache-Control"] = "no-store"
         if request.path == "/v1/ticket" and request.headers.getall("Origin", []) == [self.cfg.foundry_origin]:
             response.headers.update({
@@ -360,7 +580,7 @@ class Relay:
                             raise web.HTTPServiceUnavailable()
             except (aiohttp.ClientError, asyncio.TimeoutError):
                 raise web.HTTPServiceUnavailable()
-            principal = None
+            principal = (user, None)
         elif auth["role"] == "player":
             if not world.gm or world.gm.closed:
                 raise web.HTTPServiceUnavailable()
@@ -418,6 +638,53 @@ class Relay:
                    for user in world.roster if world.verify(user, secret)]
         return matches[0] if len(matches) == 1 else None
 
+    def library_match(self, secret):
+        # Count even offline player browsers. A reused token must never resolve
+        # to a more privileged account, or fall through to an unrelated world.
+        if any(hmac.compare_digest(secret, w.gm_secret) for w in self.cfg.worlds):
+            raise web.HTTPForbidden()
+        online = [w for w in self.worlds.values() if w.gm and not w.gm.closed]
+        if not online:
+            raise web.HTTPServiceUnavailable()
+        matches = []
+        for world in online:
+            gm = world.libraries.get(world.gm)
+            if gm and gm.matches_gm(secret):
+                matches.append(gm)
+            for user in world.roster:
+                if world.verify(user, secret):
+                    publisher = world.publishers.get(user)
+                    matches.append(world.libraries.get(publisher[1]) if publisher else None)
+        if len(matches) != 1:
+            raise web.HTTPForbidden()
+        bridge = matches[0]
+        if not bridge or bridge.module.closed:
+            raise web.HTTPBadGateway()
+        if bridge.reader:
+            raise web.HTTPConflict()
+        return bridge
+
+    async def library(self, request):
+        if "Origin" in request.headers:
+            raise web.HTTPForbidden()
+        secret = self.bearer(request)
+        if request.headers.getall(PROTOCOL_HEADER, []) != ["2"]:
+            raise web.HTTPUpgradeRequired()
+        bridge = self.library_match(secret)
+        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=262144, timeout=2)
+        await ws.prepare(request)
+        self.sockets.add(ws)
+        try:
+            if self.library_match(secret) is not bridge:
+                raise ValueError()
+            await bridge.serve(ws)
+        except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
+            await ws.close(code=1008)
+        finally:
+            self.sockets.discard(ws)
+            await ws.close()
+        return ws
+
     async def events(self, request):
         if "Origin" in request.headers:
             raise web.HTTPForbidden()
@@ -472,7 +739,8 @@ def application(config):
     app.add_routes([web.post("/v1/ticket", relay.ticket),
                     web.options("/v1/ticket", relay.ticket),
                     web.get("/v1/module", relay.module, allow_head=False),
-                    web.get("/v1/events", relay.events, allow_head=False)])
+                    web.get("/v1/events", relay.events, allow_head=False),
+                    web.get("/v2/library", relay.library, allow_head=False)])
     app.on_shutdown.append(relay.shutdown)
     return app
 

@@ -16,7 +16,11 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 
 - Keep protocol 1 compatible across `module/main.mjs`, `relay/server.py` and the Power Word Quill Rust backend. Authenticate browser ticket requests over HTTPS, check the configured origin and consume single-use tickets in the first WebSocket frame. The desktop uses a bearer header and requires the echoed protocol header. Preserve retry delays and trusted proxy limits.
 - Isolate worlds, rosters, tickets, publishers and subscriptions. Reject ambiguous player credentials. A GM disconnect clears that world's roster. Losing a publisher closes its desktop stream. Keep the relay free of chat history.
-- Power Word Quill starts its subscription only on **Connect Foundry** during capture. Coordinate protocol, event schema and filter changes with `crates/quill_core/src/foundry.rs` and `crates/quill/src/ui/foundry.rs` in the desktop repository.
+- Power Word Quill starts its protocol 1 event subscription only on **Connect Foundry** during capture. Coordinate protocol, event schema and filter changes with `crates/quill_core/src/foundry.rs` and `crates/quill/src/ui/foundry.rs` in the desktop repository.
+- Keep the protocol 2 library at `/v2/library` independent of capture. Require explicit browser enrollment and the desktop bearer. Restrict the GM desktop verifier to client storage and the authenticated GM socket. Never give the roster secret to a desktop. Revoke readers on registration changes, GM loss or browser disconnect and discard stale responses across sessions.
+- Keep Foundry permission checks in `module/library.mjs`. Recheck user, parent, document and page access on each read. Avoid raw system data, HTML, player secrets or hidden notes. Only the active full GM can publish, with explicit review in Foundry, a validated audience, escaped text and a fresh revision for updates to managed pages. Test role changes, disconnects, native edits, permission loss, removed recipients and concurrent public events. Keep the package script's module list current.
+
+- Detect Monk’s Enhanced Journal at runtime. Keep its narrative pages read-only alongside native entries. Test stored text, runtime and parent types, disabled modules, player restrictions, hidden descriptions, special sheets and converted handouts. Include only allowlisted `subtype` values on enhanced journals. Never send enhanced secrets or plugin-specific fields.
 
 ## Checks and releases
 

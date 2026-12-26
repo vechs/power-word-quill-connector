@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-SCRIPTS = ("main.mjs", "events.mjs")
+SCRIPTS = ("main.mjs", "events.mjs", "library.mjs")
 RELAY = ("README.md", "relay/config.example.yaml", "relay/requirements.txt",
          "relay/server.py", "relay/test_server.py", "relay/Containerfile", "relay/.dockerignore",
          "relay/compose.yaml", "tests/container.sh", "package.py", "module/module.json",

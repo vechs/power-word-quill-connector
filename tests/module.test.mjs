@@ -178,5 +178,36 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   sockets[2].onopen();
   sockets[2].onmessage({ data: JSON.stringify({ ready: true }) });
   assert.deepEqual(sockets[2].sent, [ticket, messages[6]]);
+  // The active full GM enrols a separate key. Only the scoped digest
+  // reaches browser storage or the browser WebSocket.
+  globalThis.CONST = { USER_ROLES: { GAMEMASTER: 4 } };
+  gm.role = 4;
+  const desktopKey = "1".repeat(64);
+  const desktopHash = createHash("sha256").update("pwq-library-v2:table:boss:" + desktopKey).digest("hex");
+  const config = new menu().opts;
+  assert.match(config.content, /GM desktop key/);
+  const form = { elements: { relay: { value: relay }, secret: { value: "" }, library: { checked: true },
+                              desktop: { value: gmKey } } };
+  await config.buttons[0].callback(null, { form });
+  assert.match(errors.pop(), /separate GM desktop key/);
+  form.elements.desktop.value = desktopKey;
+  await config.buttons[0].callback(null, { form });
+  const enrolled = sockets.at(-1);
+  enrolled.onopen();
+  enrolled.onmessage({ data: JSON.stringify({ ready: true, library: 2 }) });
+  assert.deepEqual(JSON.parse(enrolled.sent[1]), { library: 2, enable: desktopHash });
+  assert.ok(!JSON.stringify([...settings.values()]).includes(desktopKey));
+  assert.ok(!enrolled.sent.join("").includes(desktopKey));
+  assert.ok(!enrolled.sent.join("").includes(gmKey));
+  assert.ok(!new menu().opts.content.includes(desktopHash));
+  Object.assign(game, { journal: [], actors: [], items: [], scenes: [] });
+  enrolled.onmessage({ data: JSON.stringify({ library: 2, session: "desktop", request: { op: "list" } }) });
+  await setImmediate();
+  assert.equal(JSON.parse(JSON.parse(enrolled.sent.at(-1)).chunk).gm, true);
+  form.elements.desktop.value = "";
+  form.elements.library.checked = false;
+  await config.buttons[0].callback(null, { form });
+  assert.ok(!JSON.stringify([...settings.values()]).includes(desktopHash));
+  assert.ok(!JSON.stringify([...settings.values()]).includes(desktopKey));
   hooks.pagehide();
 });

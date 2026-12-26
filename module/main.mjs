@@ -1,5 +1,7 @@
 import { clean, Encounters, FILTERS, project } from "./events.mjs";
 
+import { digest, fullGM, Library } from "./library.mjs";
+
 const MODULE = "power-word-quill-connector";
 const PROTOCOL = 1;
 const HEX = /^[0-9a-f]{64}$/;
@@ -10,7 +12,7 @@ const registered = new Set();
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
 let rejections = 0;
 let status = "Offline", waitingForGM = false;
-let lastRoster;
+let lastRoster, library;
 
 function report(message) {
   if (status === message) return;
@@ -69,7 +71,8 @@ async function storeConnection(connection) {
   const old = legacyKey();
   await game.settings.set(MODULE, registrationKey(), connection);
   const stored = savedConnection();
-  if (stored?.url !== connection.url || stored?.token !== connection.token) throw Error();
+  if (stored?.url !== connection.url || stored?.token !== connection.token ||
+      stored?.library !== connection.library) throw Error();
   localStorage.removeItem(old);
 }
 
@@ -84,10 +87,21 @@ async function restoreConnection() {
   return { url, token };
 }
 
-async function verifier(secret) {
-  const data = new TextEncoder().encode(`cn-v1:${game.world.id}:${game.user.id}:${secret}`);
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+function verifier(secret, prefix = "cn-v1") {
+  return digest(`${prefix}:${game.world.id}:${game.user.id}:${secret}`);
+}
+
+function libraryForm(saved, gm) {
+  if (gm && !fullGM()) return "";
+  const key = gm ? `<label>GM desktop key
+      <input type="password" name="desktop" maxlength="64" autocomplete="new-password"
+        placeholder="${saved?.library ? "Saved · leave blank to keep" : "Paste a separate Power Word Quill token"}"></label>
+    <p>Use the campaign token from your own desktop, separate from the GM relay key. This grants
+      access to GM text and lets this desktop propose handouts for your approval here.</p>` :
+    "<p>Allow your paired desktop to read visible documents even outside capture.</p>";
+  return `<fieldset><legend>World library</legend>
+    <label><input type="checkbox" name="library" ${saved?.library ? "checked" : ""}> Allow desktop library</label>
+    ${key}<p>Clear this checkbox and select Save and connect to revoke access.</p></fieldset>`;
 }
 
 async function register(button) {
@@ -102,8 +116,19 @@ async function register(button) {
     }
     // Only the public relay address is world-readable. Existing credentials
     // stay pinned to the URL that was confirmed when the key was entered.
-    if (game.user.isGM) await game.settings.set(MODULE, "relay", url);
-    else {
+    let access = button.form.elements.library?.checked === true;
+    if (game.user.isGM) {
+      const desktop = button.form.elements.desktop?.value.trim();
+      if (desktop && !access) return ui.notifications.error("Enable Allow desktop library to pair your desktop.");
+      if (access) {
+        if (!fullGM() || (desktop && (!HEX.test(desktop) || desktop === token || desktop === saved?.token)) ||
+            (!desktop && (saved?.url !== url || !HEX.test(saved?.library)))) {
+          return ui.notifications.error("Enter a separate GM desktop key from Power Word Quill.");
+        }
+        access = desktop ? await verifier(desktop, "pwq-library-v2") : saved.library;
+      }
+      await game.settings.set(MODULE, "relay", url);
+    } else {
       const hash = await verifier(token);
       const changed = game.user.getFlag(MODULE, "verifier") !== hash;
       if (changed && !secret.value.trim()) {
@@ -112,7 +137,7 @@ async function register(button) {
       await saveFilters(button);
       if (changed) await game.user.setFlag(MODULE, "verifier", hash);
     }
-    await storeConnection({ url, token });
+    await storeConnection({ url, token, ...(access ? { library: access } : {}) });
     return restart();
   } catch {
     ui.notifications.error("PW: Quill (Connector) needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
@@ -158,6 +183,7 @@ Hooks.once("init", () => {
           <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"
             placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
           ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
+          ${libraryForm(saved, gm)}
           ${gm ? "" : filterForm()}`,
         buttons: [
           { action: "save", label: "Save and connect", callback: (_, button) => register(button) },
@@ -207,6 +233,8 @@ function stop(message = "Offline") {
   waitingForGM = ready = listening = false;
   lastRoster = undefined;
   encounters = undefined;
+  library?.close();
+  library = undefined;
   socket?.close();
   socket = undefined;
   report(message);
@@ -238,14 +266,15 @@ async function connect(version) {
     const next = generation;
     retry = setTimeout(() => connect(next), delay * 1000);
   };
-  let token, url;
+  let token, url, access, hash;
   try {
     const saved = await restoreConnection();
     if (version !== generation) return;
     if (!saved) return report("Offline. Enter the relay address and your key.");
-    ({ token, url } = saved);
+    ({ token, url, library: access } = saved);
     if (!HEX.test(token) || endpoint(url) !== url) return fail("Invalid local registration. Register again.");
-    if (!gm && await verifier(token) !== game.user.getFlag(MODULE, "verifier")) {
+    if (!gm) hash = await verifier(token);
+    if (!gm && hash !== game.user.getFlag(MODULE, "verifier")) {
       return fail("Registration has changed. Paste the current player token.");
     }
   } catch { return fail("Cannot read local registration. Check browser storage and register again."); }
@@ -299,12 +328,23 @@ async function connect(version) {
       if (version !== generation) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return fail(UPGRADE); }
+      if (ready && data?.library === 2 && library) {
+        void library.handle(data).catch(() => ws.close());
+        return;
+      }
       if (!ready) {
         if (data?.ready !== true) return fail(UPGRADE);
         clearTimeout(handshake);
         ready = true;
         failures = rejections = 0;
         ui.notifications.info("PW: Quill (Relay) connected.");
+        if (access && data.library === 2 && (gm ? fullGM() && HEX.test(access) : access === true)) {
+          library = new Library(ws, gm, hash);
+          if (!library.valid()) return ws.close();
+          ws.send(JSON.stringify({ library: 2, enable: access }));
+        } else if (access && data.library !== 2) {
+          ui.notifications.warn("Update PW: Quill (Relay) to use the desktop library.");
+        }
         if (gm) {
           roster();
           return report("Connected · syncing player registrations.");
@@ -339,6 +379,7 @@ function affectsRoster(changed) {
 
 function membershipChanged(user) {
   if (!game.ready) return;
+  library?.invalidate();
   if (game.user.isGM) {
     if (game.users.activeGM?.id !== game.user.id) {
       if (!waitingForGM) waitForGM();
@@ -349,18 +390,38 @@ function membershipChanged(user) {
 }
 
 Hooks.on("updateUser", (user, changed) => {
+  if (user.id === game.user.id && changed && "role" in changed) return restart();
   if (affectsRoster(changed)) membershipChanged(user);
 });
 for (const hook of ["userConnected", "deleteUser", "createUser"]) {
-  Hooks.on(hook, membershipChanged);
+  Hooks.on(hook, user => {
+    if (hook === "deleteUser" && user.id === game.user.id) return stop();
+    return membershipChanged(user);
+  });
 }
 Hooks.on("updateActor", (actor, changed) => {
-  if (!ready || !game.user.isGM) return;
   if (changed && !("name" in changed || "type" in changed || "ownership" in changed ||
       "prototypeToken" in changed || "prototypeToken.name" in changed ||
       Object.keys(changed).some(k => k.startsWith("ownership.")))) return;
+  library?.invalidate();
+  if (!ready || !game.user.isGM) return;
   if (game.users.some(u => u.active && !u.isGM && u.character?.id === actor.id)) roster();
 });
+
+for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note"]) {
+  for (const action of ["create", "update", "delete"]) {
+    if (kind === "Actor" && action === "update") continue;
+    Hooks.on(action + kind, () => library?.invalidate());
+  }
+}
+Hooks.on("updateSetting", setting => {
+  if (["monks-enhanced-journal.allow-player", "monks-enhanced-journal.sheet-settings"].includes(setting.key)) {
+    library?.invalidate();
+  }
+});
+for (const hook of ["canvasReady", "canvasTearDown", "sightRefresh"]) {
+  Hooks.on(hook, () => library?.checkVisibility());
+}
 
 function canPublish() {
   return listening && socket?.readyState === WebSocket.OPEN && (socket.bufferedAmount ?? 0) <= 65536;

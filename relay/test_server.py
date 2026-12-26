@@ -1,6 +1,7 @@
 """Synthetic HTTPS and WebSocket integration with a temporary local CA."""
 from hashlib import sha256
 import asyncio
+import json
 import unittest
 import ssl
 from pathlib import Path
@@ -13,7 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 from multidict import CIMultiDict
 
-from server import AuthLimits, Config, World, application, valid_event
+from server import AuthLimits, Config, World, application, valid_document, valid_event
 
 ORIGIN = "https://table.example.org"
 GM = "a" * 64
@@ -40,6 +41,16 @@ class Configuration(unittest.TestCase):
             path = Path(folder) / "config.yaml"
             path.write_text(f"foundry_origin: {ORIGIN}\n" + extra)
             return Config.read(path)
+
+    def test_enhanced_descriptions_are_read_only_and_never_include_secrets(self):
+        page = {"uuid": "JournalEntry.book.JournalEntryPage.person", "kind": "journal",
+                "subtype": "person", "name": "Captain", "parent": "Island",
+                "revision": "0" * 64, "managed": False, "access": "owner", "links": [],
+                "audience": [], "text": "Public", "secret": ""}
+        for gm in [False, True]:
+            self.assertTrue(valid_document(page, gm, detail=True))
+            for patch in [{"managed": True}, {"subtype": "shop"}, {"secret": "Secret"}, {"flags": {}}]:
+                self.assertFalse(valid_document({**page, **patch}, gm, detail=True))
 
     def test_multi_world_and_legacy(self):
         cfg = self.read(f"worlds:\n  - world: game\n    gm_secret: '{GM}'\n  - world: table\n    gm_secret: '{SECOND_GM}'\n")
@@ -162,6 +173,104 @@ class Session(unittest.IsolatedAsyncioTestCase):
             await self.client.ws_connect("/v1/events", headers=headers)
         self.assertEqual(e.exception.status, status)
         self.assertEqual(e.exception.headers["X-Call-Notes-Protocol"], "1")
+
+    async def library(self, token, status=101, protocol="2", origin=None):
+        headers = {**bearer(token), "X-Call-Notes-Protocol": protocol}
+        if status == 101:
+            reader = await self.client.ws_connect("/v2/library", headers=headers)
+            self.addAsyncCleanup(reader.close)
+            return reader
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as e:
+            await self.client.ws_connect("/v2/library", headers=headers, origin=origin)
+        self.assertEqual(e.exception.status, status)
+        self.assertEqual(e.exception.headers["X-Call-Notes-Protocol"], "2")
+
+    async def player_library(self):
+        gm = await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        self.assertEqual((await publisher.receive_json(timeout=2))["library"], 2)
+        await self.library(ONE, 502)
+        await publisher.send_json({"library": 2, "enable": True})
+        reader = await self.library(ONE)
+        return gm, publisher, reader
+
+    async def test_private_library_is_separate_from_events_and_revoked(self):
+        await self.library(ONE, 503)
+        await self.library(ONE, 426, protocol="1")
+        await self.library(ONE, 403, origin=ORIGIN)
+        gm, publisher, reader = await self.player_library()
+        await self.library(GM, 403)
+        await self.library(ONE, 409)
+        await reader.send_json({"op": "list"})
+        req = await publisher.receive_json(timeout=2)
+        self.assertEqual(req["request"], {"op": "list"})
+        self.assertNotIn("listening", req)
+        envelope = {"library": 2, "session": req["session"]}
+        answer = {"op": "list", "world": "game", "user": "a", "name": "Harbour",
+                  "gm": False, "players": [], "docs": [], "truncated": False}
+        encoded = json.dumps(answer)
+        await publisher.send_json({**envelope, "chunk": encoded[:20], "last": False})
+        await publisher.send_json({**envelope, "invalidate": True})
+        await publisher.send_json({**envelope, "chunk": encoded[20:], "last": True})
+        self.assertEqual(await reader.receive_json(timeout=2), answer)
+        self.assertEqual(await reader.receive_json(timeout=2), {"op": "invalidate"})
+        await reader.send_json({"op": "publish", "name": "A", "text": "B", "audience": [],
+                                "uuid": "", "revision": ""})
+        self.assertEqual(await reader.receive_json(timeout=2), {"op": "error", "code": "denied"})
+        await reader.send_json({"op": "read", "uuid": "Compendium.secrets"})
+        self.assertEqual((await reader.receive_json(timeout=2))["code"], "invalid")
+        recorder = await self.desktop(ONE)
+        self.assertTrue((await publisher.receive_json(timeout=2))["listening"])
+        await publisher.send_json(EVENT)
+        self.assertEqual(await recorder.receive_json(timeout=2), EVENT)
+        await gm.send_json({"players": [member("a", THREE)]})
+        for ws in [reader, recorder, publisher]:
+            self.assertEqual((await ws.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_gm_library_review_and_stale_session(self):
+        gm = await self.roster()
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        await self.library(verifier, 403)
+        await self.desktop(THREE, 403)
+        reader = await self.library(THREE)
+        request = {"op": "publish", "name": "Notice", "text": "A clue.", "audience": ["a"],
+                   "uuid": "", "revision": ""}
+        await reader.send_json({**request, "audience": ["*", "a"]})
+        self.assertEqual((await reader.receive_json(timeout=2))["code"], "invalid")
+        await reader.send_json(request)
+        first = await gm.receive_json(timeout=2)
+        self.assertEqual(first["request"], request)
+        await reader.close()
+        self.assertEqual(await gm.receive_json(timeout=2),
+                         {"library": 2, "session": first["session"], "close": True})
+        reader = await self.library(THREE)
+        await reader.send_json(request)
+        next_req = await gm.receive_json(timeout=2)
+        self.assertNotEqual(next_req["session"], first["session"])
+        await gm.send_json({"library": 2, "session": first["session"], "chunk": "expired", "last": True})
+        answer = {"op": "published", "uuid": "JournalEntry.log.JournalEntryPage.page", "revision": "0" * 64}
+        await gm.send_json({"library": 2, "session": next_req["session"], "chunk": json.dumps(answer), "last": True})
+        self.assertEqual(await reader.receive_json(timeout=2), answer)
+        await gm.close()
+        self.assertEqual((await reader.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_duplicate_gm_and_player_token_rejected(self):
+        gm = await self.roster()
+        await gm.send_json({"library": 2, "enable": sha256(f"pwq-library-v2:game:gm:{ONE}".encode()).hexdigest()})
+        await self.library(ONE, 403)
+
+    async def test_player_library_rejects_sensitive_fields(self):
+        _, publisher, reader = await self.player_library()
+        uuid = "JournalEntry.chapter.JournalEntryPage.one"
+        await reader.send_json({"op": "read", "uuid": uuid})
+        request = await publisher.receive_json(timeout=2)
+        doc = {"uuid": uuid, "kind": "journal", "name": "Clue", "parent": "Chapter",
+               "revision": "0" * 64, "managed": False, "access": "observer", "links": [],
+               "audience": [], "text": "Public", "secret": "Secret"}
+        await publisher.send_json({"library": 2, "session": request["session"], "last": True,
+                                   "chunk": json.dumps({"op": "read", "doc": doc})})
+        self.assertEqual((await reader.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
 
     async def test_authentication(self):
         await self.desktop(ONE, 503)

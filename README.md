@@ -1,6 +1,6 @@
 # PW: Quill (Connector) for Foundry VTT 14
 
-**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. The relay keeps no chat history.
+**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. You can also opt into browsing permitted journals, actors, items and maps without recording. A paired GM can review handouts in Foundry before publishing them. The relay keeps no chat or document history.
 
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
@@ -123,7 +123,7 @@ relay.example.org {
 }
 ```
 
-Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization` and `Origin`, forward `/v1/*` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
+Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization` and `Origin`, forward `/v1/*` and `/v2/library` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
 
 For **direct TLS**, configure a trusted chain and key together. Paths are absolute or relative to `config.yaml`. Mount both files read-only when using a container, readable by the service user. Bind or publish the chosen port on the intended interface. Incomplete or unreadable certificate settings prevent startup.
 
@@ -195,6 +195,38 @@ The module saves connections in hidden Foundry client settings per world, user a
 
 Use **trusted, separate browser profiles**. Browser storage is readable by scripts on that Foundry origin, including third-party modules and anyone with local access to the browser profile. Never use an untrusted module or shared GM browser profile. Changing a world secret requires changing the config, restarting the relay and replacing the GM browser key.
 
+### Browse your world without recording
+
+Install matching builds of the desktop, module and relay with library support. Older versions continue to handle public events only. The release installer will include this feature once a new module version ships.
+
+1. In **Configure relay**, check **Allow desktop library** and choose **Save and connect**. Each player opts in separately. The existing player campaign token also identifies their desktop library connection.
+2. For GM access, **the active full GM** checks the same box and pastes the token from their own desktop campaign into **GM desktop key**. Keep the **GM relay key** separate and never enter it into Power Word Quill. Each campaign and account needs its own unique token.
+3. Keep the paired Foundry tab open. Connect to the world library on the desktop. Recording and public event subscriptions are independent.
+4. To revoke access, clear **Allow desktop library** and choose **Save and connect**. Closing the paired tab, losing its connection or rotating a player token also closes the corresponding reader. Previously imported local copies remain on the desktop.
+
+The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, compendiums, map images, raw sheets, stats and roll expressions stay out of player responses. Only simple journal text and formatting are supported. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
+
+Actor and item summaries link readable inventory and carriers. Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
+
+### Optional Monk’s Enhanced Journal
+
+The connector detects [Monk’s Enhanced Journal](https://github.com/ironmonk108/monks-enhanced-journal) when active alongside standard journals. The read-only integration targets **14.02**. For enhanced descriptions on a player desktop, enable Monk’s `allow-player` setting as well as granting persistent Observer access to the entry and page.
+
+| Sheet | Available in the library |
+| --- | --- |
+| Text and image journal, person, place, point of interest, organization, event, quest | Title and visible description text only |
+| Encounter, shop, loot, list, picture, slideshow, unknown or conflicting types | Excluded |
+
+Hidden description tabs stay hidden. The connector omits secret sections on enhanced pages even for the GM. It never imports per-user notes, objectives, rewards, relationships, alternate content, attributes or flags. Native handouts remain available in the same world. Converting a managed journal or one of its pages to an enhanced sheet prevents further writes to that journal.
+
+### Publish a handout
+
+Use the GM desktop to propose a plain-text handout. Choose GM only, named players or all players. **All players includes future players.** Return to the paired Foundry tab, check the world, audience and text, then choose **Publish** within 90 seconds. Closing the prompt or choosing **Reject** discards the request. The module escapes markup and rejects inline rolls and Foundry enrichers.
+
+Handouts are text pages in a **Power Word Quill** journal. The journal shell is visible to players and [page ownership](https://foundryvtt.com/article/journal/) controls each handout. Foundry’s privileged GM roles retain their normal access. Power Word Quill can update its own marked handouts with another confirmation. It leaves unrelated journals, actors, items and scenes alone. Adding rich formatting or custom ownership can make a handout read-only from the desktop.
+
+If the draft is stale, refresh and review the page again. A second GM can still edit at the same instant as publication. Coordinate concurrent edits. If disconnected after approval, check Foundry before retrying to avoid duplicate pages.
+
 ### Check the connection
 
 Open **Configure relay** in the corresponding Foundry profile. These messages describe different stages of sign-in.
@@ -215,7 +247,7 @@ The GM sends the player roster on connection and when membership, registration o
 
 ## Connection status and authentication limits
 
-Open **Configure relay** for live module status. Players can see when the module is waiting for a recorder. Power Word Quill displays connection errors and retry delays separately from audio warnings. Only **Connect Foundry** starts a subscription. Temporary network or login interruptions trigger automatic retries with exponential backoff up to 30 seconds, extended for rate limiting. **Cancel Foundry retry**, disconnecting or ending the recording stops retries. Missed events are never replayed. When changing a campaign token or desktop filters, reconnect to load the new values.
+Open **Configure relay** for live module status. Players can see when the module is waiting for a recorder. Power Word Quill displays connection errors and retry delays separately from audio warnings. Only **Connect Foundry** starts the public event subscription. Temporary network or login interruptions trigger automatic retries with exponential backoff up to 30 seconds, extended for rate limiting. **Cancel Foundry retry**, disconnecting or ending the recording stops retries. Missed events are never replayed. When changing a campaign token or desktop filters, reconnect to load the new values.
 
 | Response | What to check |
 | --- | --- |
@@ -224,10 +256,10 @@ Open **Configure relay** for live module status. Players can see when the module
 | 409 | Disconnect the other recorder or close the duplicate Foundry tab. |
 | 426 | Install compatible versions of the desktop, relay and module. |
 | 429 | Wait for the indicated retry time. Check proxy settings if many players are affected. |
-| 502 from relay | The registered player's Foundry browser is offline. |
+| 502 from relay | The paired Foundry browser is offline or library access is disabled. |
 | 503 from relay | Check the GM connection. On GM sign-in, check that the relay can reach `foundry_url`. |
 
-The desktop presents only a player token. If another world still has a GM online, a missing registration can mean that the intended GM is offline. A proxy-generated 502 or 503 can also mean the relay itself is unavailable.
+The desktop presents only a campaign token. If another world still has a GM online, a missing registration can mean that the intended GM is offline. A proxy-generated 502 or 503 can also mean the relay itself is unavailable.
 
 The relay counts ticket requests and WebSocket upgrades together in a rolling 60-second window. Defaults are `auth_attempts_per_minute: 120` per source and `auth_global_per_minute: 600` across all worlds. Browser preflight requests and established traffic do not consume these allowances. A 429 response supplies `Retry-After` in seconds. Up to 64 module sockets can wait for a ticket simultaneously.
 
@@ -254,8 +286,25 @@ PF2E cards use a short category label, including attacks, damage, saves, initiat
   {"id":"6VbcMqp1WdMr4kQ1","kind":"hero_point","user":"Archie","token":"Kelemvor","text":"Reroll with Hero Point · 17","total":17}
   ```
 
+### Library protocol 2
+
+The browser still authenticates with a one-use ticket. A compatible relay advertises `library: 2` in the ready frame. Only an opted-in browser replies with library enrollment. The GM supplies a scoped SHA-256 verifier of `pwq-library-v2:<world>:<userId>:<desktopKey>`. Only this verifier is saved for the additional key in GM client settings. The roster, user flags and public feed never contain it.
+
+The desktop opens `wss://<relay>/v2/library` with `Authorization: Bearer <desktopKey>` and `X-Call-Notes-Protocol: 2`. Require the echoed version and omit Origin. Each browser accepts one library reader alongside its existing event connection. Requests can only reach that user’s enrolled tab. Each reconnect gets a new session identifier.
+
+| Request | Result |
+| --- | --- |
+| `list` | World, user, GM status, visible document metadata, truncation flag and GM-only audience choices |
+| `read` with a document UUID | Fresh permission check and a plain-text document with permitted links |
+| `publish` with name, text, audience, UUID and revision | GM review followed by `published` with the page UUID and revision. Use empty UUID and revision for creation. |
+| `invalidate` from the browser | Discard the live view and request a fresh list. Disconnects also invalidate it. |
+
+Send one operation at a time. Requests are limited to 256 KiB and responses to 4 MiB. Lists contain at most 10,000 documents. The relay validates message shapes, rejects ambiguous credentials and refuses publication on a player connection. Only the paired GM browser can issue a write to Foundry. The relay and any TLS-terminating proxy can see documents in transit.
+
 ## Checks
 
 From the source checkout run `python3 tests/test_package.py` for the install layouts, `node --test tests/*.test.mjs` using Node 22+ and `.venv/bin/python relay/test_server.py` with OpenSSL available. Tests use simulated Foundry documents, temporary local TLS credentials and loopback sockets. Run `sh tests/relay-image.sh` from the source checkout for the same Docker image tests used in CI. For Podman set `CONTAINER_ENGINE=podman`. The test defaults to the host architecture. Passing `amd64` or `arm64` explicitly requires a matching host or emulation. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
 
 Before deployment exercise a real v14 table with separate browser profiles. Reload both accounts in each login order. Check that the GM sends the roster automatically, the player waits for the recorder and the desktop receives nothing before **Connect Foundry**. Confirm public chat, a normal roll and a Hero Point reroll arrive once. Check that a whisper, a blind result and a hidden NPC roll never arrive. Disconnect the GM, rotate a player's token and check that the previous credential is refused.
+
+Also exercise a player and a GM library connection independently with recording stopped. Use a synthetic world to verify page grants, temporarily revealed pages, secret sections, unidentified inventory, visible map pins and removal of access while a page is open. Reject a handout, approve a second and check ownership in both tabs. Edit it in Foundry during a third review to verify conflict handling. Confirm that an unrelated page cannot be overwritten.
