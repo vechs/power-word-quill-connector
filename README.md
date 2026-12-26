@@ -243,7 +243,7 @@ Use the GM desktop to propose a plain-text handout. Choose GM only, named player
 
 Handouts are text pages in a **Power Word Quill** journal. The journal shell is visible to players and [page ownership](https://foundryvtt.com/article/journal/) controls each handout. Foundry’s privileged GM roles retain their normal access. For updates to marked handouts the confirmation shows the current title, audience and text alongside the proposal. Check the visibility warning before approving changes that add or remove readers. It leaves unrelated journals, actors, items and scenes alone. Adding rich formatting or custom ownership can make a handout read-only from the desktop.
 
-If the draft is stale, refresh and review the page again. A second GM can still edit at the same instant as publication. Coordinate concurrent edits. If disconnected after approval, check Foundry before retrying to avoid duplicate pages.
+If the draft is stale, refresh and review the page again. A second GM or a module can change a handout during publication. The connector checks the saved page, text and readers before returning a link for future updates. A conflict or disconnect after approval can mean the write already happened. Check the Foundry journal before retrying to avoid duplicate pages.
 
 ### Check the connection
 

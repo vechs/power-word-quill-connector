@@ -53,8 +53,9 @@ function fixture(user = player, worldId = "islands") {
   }
   async function create(data) {
     writes.push(data);
-    const entry = documentOf("JournalEntry.handouts", data.name, 2, { flags: data.flags });
-    const published = documentOf("JournalEntry.handouts.JournalEntryPage.page", "", 0, {
+    const suffix = game.journal.length > 1 ? game.journal.length : "";
+    const entry = documentOf("JournalEntry.handouts" + suffix, data.name, 2, { flags: data.flags, ownership: data.ownership });
+    const published = documentOf(entry.uuid + ".JournalEntryPage.page", "", 0, {
       ...data.pages[0], parent: entry, async update(changes) {
         writes.push(changes);
         this.ownership = { ...this.ownership };

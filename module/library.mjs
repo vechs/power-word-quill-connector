@@ -778,7 +778,7 @@ function target(uuid, players) {
   const [type, id, embedded, pageId, extra] = uuid.split(".");
   if (type !== "JournalEntry" || embedded !== "JournalEntryPage" || extra !== undefined) return;
   const entry = game.journal.get(id), page = entry?.pages.get(pageId);
-  if (page?.uuid === uuid && permitted(entry, true) && permitted(page, true) &&
+  if (page?.uuid === uuid && page.parent === entry && permitted(entry, true) && permitted(page, true) &&
       managedAudience(page, players) && page.canUserModify(game.user, "update")) return page;
 }
 
@@ -829,18 +829,38 @@ async function publish(request, active, signal) {
     }
     result = await page.update(data);
   } else {
-    const entry = Array.from(game.journal).find(e => handouts(e) && e.canUserModify(game.user, "update"));
+    const entry = Array.from(game.journal).find(e => permitted(e, true) && handouts(e) && e.canUserModify(game.user, "update"));
     const page = { type: "text", ...data, flags };
-    if (entry) [result] = await entry.createEmbeddedDocuments("JournalEntryPage", [page]);
-    else {
+    if (entry) {
+      const existing = new Set(entry.pages.map(p => p.id));
+      const added = await entry.createEmbeddedDocuments("JournalEntryPage", [page]);
+      if (added?.length !== 1 || added[0].parent !== entry || existing.has(added[0].id)) return fail("conflict");
+      [result] = added;
+    } else {
       const created = await foundry.documents.JournalEntry.create({
         name: "Power Word Quill", ownership: { default: OBSERVER }, flags, pages: [page]
       });
-      result = created?.pages?.contents?.[0];
+      if (created?.pages?.contents?.length !== 1) return fail("conflict");
+      [result] = created.pages.contents;
     }
   }
-  if (!result?.uuid || !fullGM() || signal.aborted) return fail("unavailable");
-  return { op: "published", uuid: result.uuid, revision: await digest(managedVersion(result)) };
+  // A hook or another GM can edit or remove the page as Foundry completes a
+  // write. Never establish an update link to a different document, audience
+  // or revision. This is a receipt check, not a rollback or an automatic retry.
+  const id = result?.uuid;
+  if (!id || !active() || !fullGM()) return fail("unavailable");
+  const after = recipients();
+  if ((uuid && id !== uuid) || target(id, after) !== result || result.name !== name ||
+      (result.text.content !== content && priorText(result) !== text.replace(/\r\n?/g, "\n"))) return fail("conflict");
+  const written = managedVersion(result);
+  const hash = await digest(written);
+  if (!active() || !fullGM()) return fail("unavailable");
+  const current = recipients();
+  if (target(id, current) !== result || managedVersion(result) !== written ||
+      audienceText(audience, current) !== names) return fail("conflict");
+  const actual = managedAudience(result, current);
+  if (!actual || actual.length !== audience.length || !actual.every(id => audience.includes(id))) return fail("conflict");
+  return { op: "published", uuid: id, revision: hash };
 }
 
 // Only retain list metadata actually delivered to this reader. Group by

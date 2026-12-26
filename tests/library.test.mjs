@@ -266,6 +266,62 @@ test("GM review escapes input, publishes explicit ownership and revokes former r
   assert.equal((await run({ ...draft, uuid, revision })).code, "conflict");
 });
 
+test("a write receipt must still match the approved page and audience after Foundry hooks", async () => {
+  for (const mutation of ["edited", "removed", "audience", "wrong parent", "duplicate", "in flight"]) {
+    const { run, game, controls, writes } = fixture(gm);
+    const api = foundry.documents.JournalEntry;
+    const create = api.create;
+    api.create = async data => {
+      const entry = await create(data);
+      const page = entry.pages[0];
+      if (mutation === "edited") page.name = "Edited";
+      if (mutation === "removed") game.journal.pop();
+      if (mutation === "audience") page.ownership = { default: 2 };
+      if (mutation === "wrong parent") page.parent = game.journal[0];
+      if (mutation === "duplicate") entry.pages.push(page);
+      if (mutation === "in flight") {
+        const get = entry.pages.get;
+        entry.pages.get = id => {
+          // After dispatch, while the final revision digest is pending.
+          queueMicrotask(() => { page.text.content = "<p>Edited</p>"; });
+          return get(id);
+        };
+      }
+      return entry;
+    };
+    const pending = run(draft);
+    controls.at(-1).choose("publish");
+    assert.deepEqual(await pending, { op: "error", code: "conflict" }, mutation);
+    assert.equal(writes.length, 1);
+  }
+});
+
+test("adding a managed handout never treats a sibling as the new page", async () => {
+  const { run, game, controls, writes } = fixture(gm);
+  const first = run(draft);
+  controls.at(-1).choose("publish");
+  const original = await first;
+  const entry = game.journal.at(-1);
+  const sibling = entry.pages[0];
+  entry.createEmbeddedDocuments = async () => [sibling];
+  const duplicate = run(draft);
+  controls.at(-1).choose("publish");
+  assert.deepEqual(await duplicate, { op: "error", code: "conflict" });
+  entry.createEmbeddedDocuments = async (kind, [data]) => {
+    assert.equal(kind, "JournalEntryPage");
+    const page = documentOf(entry.uuid + ".JournalEntryPage.new", "", 2, { ...data, parent: entry });
+    entry.pages.push(page);
+    return [page];
+  };
+  const second = run({ ...draft, name: "Other handout" });
+  controls.at(-1).choose("publish");
+  const added = await second;
+  assert.equal(added.op, "published");
+  assert.notEqual(added.uuid, original.uuid);
+  assert.equal((await run({ op: "read", uuid: original.uuid })).doc.revision, original.revision);
+  assert.equal(writes.length, 1);
+});
+
 test("the review compares inert before and after text and pins both audiences", async () => {
   const { openReview, game, writes } = fixture(gm);
   const creating = await openReview(draft);
