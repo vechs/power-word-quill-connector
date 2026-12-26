@@ -39,10 +39,15 @@ function fixture(user = player, worldId = "islands") {
     actors: [actor], items: [documentOf("Item.key", "Copper key"), documentOf("Item.hint", "Limited", 1)],
     journal: collection(journal), scenes: [scene] };
   const controls = [], writes = [];
+  let nextDialog = Promise.withResolvers();
   class DialogV2 {
     constructor(opts) { this.options = opts; }
     addEventListener(name, callback) { this[name + "Event"] = callback; }
-    async render() { controls.push(this); }
+    async render() {
+      controls.push(this);
+      nextDialog.resolve(this);
+      nextDialog = Promise.withResolvers();
+    }
     async close() { this.closeEvent(); }
     choose(action) { this.options.buttons.find(btn => btn.action === action).callback(); }
   }
@@ -91,7 +96,16 @@ function fixture(user = player, worldId = "islands") {
     await library.handle({ session: "desktop", request, rich });
     return sent.length ? JSON.parse(sent.map(packet => packet.chunk).join("")) : undefined;
   }
-  return { library, controls, writes, game, page, journal, hidden, scene, socket, run };
+  // Updates await a revision digest before opening the dialog. Subscribe before
+  // dispatch so an immediate render or an early rejection is also observed.
+  async function openReview(request) {
+    const rendered = nextDialog.promise;
+    const result = run(request);
+    const dialog = await Promise.race([rendered, result]);
+    assert.ok(dialog instanceof DialogV2, "Publication ended before opening a review dialog");
+    return { dialog, result };
+  }
+  return { library, controls, writes, game, page, journal, hidden, scene, socket, run, openReview };
 }
 
 function markup(...childNodes) {

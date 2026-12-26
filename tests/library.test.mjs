@@ -178,10 +178,9 @@ test("player documents are projected again for each request, including links and
 });
 
 const draft = { op: "publish", name: "Clue", text: "Harbour <script> & tide", audience: ["reader"], uuid: "", revision: "" };
-const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test("GM review escapes input, publishes explicit ownership and revokes former recipients on update", async () => {
-  const { run, page, controls, writes } = fixture(gm);
+  const { run, openReview, page, controls, writes } = fixture(gm);
   assert.equal((await run({ op: "read", uuid: page.uuid })).doc.secret, "Private");
   assert.equal((await run({ ...draft, uuid: page.uuid, revision: "native" })).code, "denied");
   assert.equal((await run({ ...draft, audience: ["unknown"] })).code, "denied");
@@ -202,26 +201,24 @@ test("GM review escapes input, publishes explicit ownership and revokes former r
   assert.deepEqual(data.audience, ["reader"]);
   assert.equal(data.managed, true);
   assert.equal(data.revision, revision);
-  const next = run({ ...draft, uuid, revision, audience: [] });
-  for (let i = 0; i < 100 && controls.length < 3; i++) await tick();
+  const { dialog, result } = await openReview({ ...draft, uuid, revision, audience: [] });
   assert.equal(controls.length, 3);
-  controls.at(-1).choose("publish");
-  assert.equal((await next).op, "published");
+  dialog.choose("publish");
+  assert.equal((await result).op, "published");
   assert.deepEqual(writes[1].ownership, { default: 0, "-=reader": null });
   assert.equal((await run({ ...draft, uuid, revision })).code, "conflict");
 });
 
 test("cancelled, disconnected or stale reviews never write", async () => {
-  const { run, library, controls, writes, game } = fixture(gm);
+  const { run, openReview, library, controls, writes, game } = fixture(gm);
   const creating = run(draft);
   controls.at(-1).choose("publish");
   const { uuid, revision } = await creating;
-  const next = run({ ...draft, uuid, revision });
-  for (let i = 0; i < 100 && controls.length < 2; i++) await tick();
+  const { dialog, result } = await openReview({ ...draft, uuid, revision });
   assert.equal(controls.length, 2);
   game.journal.at(-1).pages[0].text.content = "<p>A native edit</p>";
-  controls.at(-1).choose("publish");
-  assert.equal((await next).code, "conflict");
+  dialog.choose("publish");
+  assert.equal((await result).code, "conflict");
   const cancelled = run(draft);
   await library.handle({ session: "desktop", close: true });
   controls.at(-1).choose("publish");
