@@ -364,7 +364,18 @@ function availableLevels(scene) {
   return levels;
 }
 
-function mapPins(scene, allowed, gm, levels) {
+// A Note may point at the book rather than one page. An explicit page
+// must resolve exactly, even if a different sibling is readable.
+function pinTarget(note) {
+  if (typeof note.entryId !== "string" || !ID.test(note.entryId)) return;
+  const entry = "JournalEntry." + note.entryId;
+  if (note.pageId == null || note.pageId === "") return entry;
+  if (typeof note.pageId === "string" && ID.test(note.pageId)) {
+    return entry + ".JournalEntryPage." + note.pageId;
+  }
+}
+
+function mapPins(scene, destination, gm, levels) {
   const pins = [];
   if ((!gm && globalThis.canvas?.scene !== scene) || !scene.dimensions) return pins;
   const { sceneWidth, sceneHeight, sceneX, sceneY } = scene.dimensions;
@@ -373,10 +384,12 @@ function mapPins(scene, allowed, gm, levels) {
     if (!gm && (note.hidden || note.object?.isVisible !== true || note.object.isFilteredOut)) continue;
     if (levels && note.levels != null &&
         !levels.some(({ id }) => note.levels.has?.(id) || note.levels.has?.(scene.levels.get(id)))) continue;
-    if (!ID.test(note.entryId ?? "") || !ID.test(note.pageId ?? "")) continue;
-    const uuid = `JournalEntry.${note.entryId}.JournalEntryPage.${note.pageId}`;
+    const target = pinTarget(note);
+    if (!target) continue;
     const x = (note.x - sceneX) / sceneWidth, y = (note.y - sceneY) / sceneHeight;
-    if (x >= 0 && x <= 1 && y >= 0 && y <= 1 && allowed(uuid)) pins.push({ uuid, x, y });
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) continue;
+    const uuid = destination(target);
+    if (uuid) pins.push({ uuid, x, y });
     if (pins.length === 512) break;
   }
   return pins;
@@ -410,7 +423,11 @@ function resolveLink(uuid, gm, view) {
     if (!name) return;
     if (!child) {
       // The desktop lists pages, not journal containers.
-      const page = entry.pages.find(p => view(p) && readableName(p, gm, "journal"));
+      let page;
+      for (const candidate of entry.pages) {
+        if ((!page || (candidate.sort ?? 0) < (page.sort ?? 0)) && view(candidate) &&
+            readableName(candidate, gm, "journal")) page = candidate;
+      }
       if (page) return { uuid: page.uuid, name };
       return;
     }
@@ -562,7 +579,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const child = find(collection, uuid.split(".")[3]);
     if (child?.uuid === uuid) yield child;
   }
-  const view = journalView(gm);
+  let view = journalView(gm);
   const targets = new Map();
   // Reuse a checked link or pin target only within this synchronous projection.
   const resolve = id => {
@@ -599,12 +616,14 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     }
     record.row.links.push(id);
   }
+  const firstPages = new Map();
   for (const entry of selected("JournalEntry", game.journal)) {
     if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
     for (const page of Array.from(children(entry, entry.pages)).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))) {
       const subtype = view(page);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));
+      if (record && !roots && !firstPages.has(entry.uuid)) firstPages.set(entry.uuid, page.uuid);
       if (record && subtype !== "native") record.row.subtype = subtype;
     }
   }
@@ -620,11 +639,12 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     }
   }
   for (const item of selected("Item", game.items)) add(item, "item");
+  const destination = roots ? id => resolve(id)?.uuid : id => rows.get(id)?.row.uuid ?? firstPages.get(id);
   for (const scene of selected("Scene", game.scenes)) {
     const record = add(scene, "scene", "", !gm && scene.navName ? scene.navName : scene.name);
     if (!record) continue;
     record.levels = gm ? availableLevels(scene) : undefined;
-    record.pins = mapPins(scene, roots ? resolve : id => rows.has(id), gm, record.levels);
+    record.pins = mapPins(scene, destination, gm, record.levels);
     for (const id of new Set(record.pins.map(pin => pin.uuid))) link(record, id);
   }
   // Actor summaries are derived from permitted inventory. A rename can
@@ -639,7 +659,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const links = snapshot ? null : resolve;
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links, doc);
     else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
-    else body = { text: row.links.map(id => pins ? resolve(id).name : rows.get(id).row.name).join("\n"), secret: "" };
+    else body = { text: pins ? "" : row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
       body.details = actorDetails(doc);
     }
@@ -654,8 +674,11 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
           if (levels) {
             body.level = current.id;
             body.levels = options;
-            pins = mapPins(doc, id => row.links.includes(id), true, [current]);
-            body.text = [...new Set(pins.map(pin => pin.uuid))].map(id => resolve(id).name).join("\n");
+            const permittedLinks = new Set(row.links);
+            pins = mapPins(doc, id => {
+              const target = destination(id);
+              return permittedLinks.has(target) ? target : undefined;
+            }, true, [current]);
           }
         }
       } else if (level !== undefined) return fail("denied");
@@ -664,6 +687,16 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     row.revision = await rowRevision(doc, row);
     if (selectedLevel && (doc.levels?.get(selectedLevel.id) !== selectedLevel ||
         JSON.stringify(availableLevels(doc)) !== JSON.stringify(record.levels))) return fail("denied");
+    if (row.kind === "scene") {
+      // GM rendering and revision hashing yield. Refresh the entire visibility
+      // chain before sending any pin names, including on player-only schematics.
+      targets.clear();
+      view = journalView(gm);
+      if (find(game.scenes, doc.id) !== doc || !permitted(doc, gm) ||
+          JSON.stringify(mapPins(doc, destination, gm, record.levels)) !== JSON.stringify(record.pins) ||
+          row.links.some(id => !resolve(id))) return fail("denied");
+      body.text = [...new Set(pins.map(pin => pin.uuid))].map(id => resolve(id).name).join("\n");
+    }
     if (layout && (body.details || body.map || body.levels) && (row.kind === "actor" || row.kind === "scene")) {
       const current = find(row.kind === "actor" ? game.actors : game.scenes, doc.id);
       if (current !== doc || !permitted(doc, gm) ||
@@ -832,7 +865,7 @@ function pinned(uuid, gm) {
   const [, entry, , page] = uuid.split(".");
   for (const scene of gm ? game.scenes : [globalThis.canvas?.scene]) {
     for (const note of scene?.notes ?? []) {
-      if (note.entryId === entry && (!page || note.pageId === page)) return true;
+      if (note.entryId === entry && (!page || !note.pageId || note.pageId === page)) return true;
     }
   }
   return false;
@@ -917,9 +950,9 @@ export class Library {
     const scene = globalThis.canvas?.scene;
     const visible = [];
     for (const n of scene?.notes ?? []) {
-      if (n.hidden || !n.entryId || !n.pageId) continue;
+      if (n.hidden || !n.entryId) continue;
       const pin = n.object;
-      if (pin?.isVisible === true && !pin.isFilteredOut) visible.push(n.uuid ?? n.entryId + "." + n.pageId);
+      if (pin?.isVisible === true && !pin.isFilteredOut) visible.push(n.uuid ?? n.entryId + "." + (n.pageId ?? ""));
     }
     return { scene: scene?.uuid, pins: visible.join(",") };
   }

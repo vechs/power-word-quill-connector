@@ -306,3 +306,19 @@ for (const action of ["opt out", "forget", "role change", "token rotation"]) {
     assert.equal(socket.readyState, 3);
   });
 }
+
+test("page order and sight changes recheck entry-only map notes", async t => {
+  const { scene, hooks, page, run, sent, tick } = await reader(t);
+  scene.notes[0].pageId = null;
+  await run(list);
+  hooks.updateJournalEntryPage(page, { sort: 4 });
+  assert.deepEqual(sent.pop(), full);
+  const restored = await run(sync(1));
+  assert.equal(restored.op, "list");
+  scene.notes[0].object.isFilteredOut = true;
+  hooks.sightRefresh();
+  tick();
+  assert.deepEqual(sent.pop(), ready);
+  const delta = await run(sync(restored.seq));
+  assert.deepEqual(delta.upsert.map(row => row.links), [[]]);
+});

@@ -487,7 +487,8 @@ function libraryChange(reader, kind, action, doc, changed) {
     }
   }
   const uuid = kind === "Note" || kind === "Level" ? doc?.parent?.uuid : doc?.uuid;
-  reader.changed(uuid, action !== "update");
+  const reorder = kind === "JournalEntryPage" && Object.hasOwn(changed ?? {}, "sort");
+  reader.changed(uuid, action !== "update" || reorder);
 }
 
 // Only attach library listeners while a desktop actually has a library open.

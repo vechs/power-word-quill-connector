@@ -572,3 +572,27 @@ test("captions and definition lists render without images, embedded media or hid
     { kind: "quote", runs: [{ text: "Front of a vessel" }] }
   ]);
 });
+
+test("entry-only map notes open the first readable page in book order and keep explicit denials", async () => {
+  const { scene, run, journal, page } = fixture();
+  const first = documentOf("JournalEntry.book.JournalEntryPage.first", "Arrival", 2,
+    { type: "text", sort: 2, parent: journal });
+  page.sort = 3;
+  journal.pages.push(first);
+  scene.notes[0].pageId = null;
+  const list = await run({ op: "list" });
+  assert.deepEqual(list.docs.find(d => d.uuid === scene.uuid).links, [first.uuid]);
+  const read = () => run({ op: "read", uuid: scene.uuid });
+  const { doc } = await read();
+  assert.deepEqual(doc.pins, [{ uuid: first.uuid, x: 0.25, y: 0.5 }]);
+  assert.equal(doc.text, "Arrival");
+  first.visible = false;
+  assert.equal((await read()).doc.pins[0].uuid, page.uuid);
+  scene.notes[0].pageId = "first";
+  assert.deepEqual((await read()).doc.pins, []);
+  scene.notes[0].pageId = null;
+  const pending = read();
+  scene.notes[0].object.isVisible = false;
+  assert.equal((await pending).code, "denied");
+  assert.equal((await read()).doc.text, "");
+});
