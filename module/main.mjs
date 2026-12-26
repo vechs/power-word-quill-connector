@@ -138,6 +138,7 @@ async function register(button) {
       if (changed) await game.user.setFlag(MODULE, "verifier", hash);
     }
     await storeConnection({ url, token, ...(access ? { library: access } : {}) });
+    if (saved?.url !== url || saved?.token !== token || saved?.library !== access) revokeLibrary();
     return restart();
   } catch {
     ui.notifications.error("PW: Quill (Connector) needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
@@ -145,6 +146,7 @@ async function register(button) {
 }
 
 async function unregister() {
+  revokeLibrary();
   stop();
   try {
     // A local storage error must not prevent revocation on the GM's roster.
@@ -224,6 +226,15 @@ function roster() {
   if (packet === lastRoster) return;
   socket.send(packet);
   lastRoster = packet;
+}
+
+// Explicit pairing changes also revoke offline grants, even when no desktop
+// is currently reading. Ordinary socket loss or tab closure is not an opt-out.
+function revokeLibrary() {
+  if (!library) return;
+  library.close();
+  library = undefined;
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ library: 2, revoke: true }));
 }
 
 function stop(message = "Offline") {
@@ -379,6 +390,10 @@ function affectsRoster(changed) {
 
 function membershipChanged(user) {
   if (!game.ready) return;
+  if (user.id === game.user.id && library && !library.gm && user.getFlag(MODULE, "verifier") !== library.verifier) {
+    revokeLibrary();
+    return stop("Registration has changed. Paste the current player token.");
+  }
   library?.invalidate();
   if (game.user.isGM) {
     if (game.users.activeGM?.id !== game.user.id) {
@@ -390,22 +405,32 @@ function membershipChanged(user) {
 }
 
 Hooks.on("updateUser", (user, changed) => {
-  if (user.id === game.user.id && changed && "role" in changed) return restart();
+  if (user.id === game.user.id && changed && "role" in changed) {
+    revokeLibrary();
+    return restart();
+  }
   if (affectsRoster(changed)) membershipChanged(user);
+  else if (library?.session) library.invalidate();
 });
 for (const hook of ["userConnected", "deleteUser", "createUser"]) {
   Hooks.on(hook, user => {
-    if (hook === "deleteUser" && user.id === game.user.id) return stop();
+    if (hook === "deleteUser" && user.id === game.user.id) {
+      revokeLibrary();
+      return stop();
+    }
     return membershipChanged(user);
   });
 }
 Hooks.on("updateActor", (actor, changed) => {
   if (!ready || (!library?.session && !game.user.isGM)) return;
+  if (library?.session && (!changed || !Object.keys(changed).every(k =>
+      ["system", "_stats", "_id"].includes(k.split(".", 1)[0])))) {
+    libraryChange(library, "Actor", "update", actor, changed);
+  }
+  if (!game.user.isGM) return;
   if (changed && !("name" in changed || "type" in changed || "ownership" in changed ||
       "items" in changed || "prototypeToken" in changed || "prototypeToken.name" in changed ||
       Object.keys(changed).some(k => k.startsWith("ownership.")))) return;
-  if (library?.session && !actor.inCompendium && !actor.isToken) library.invalidate();
-  if (!game.user.isGM) return;
   if (game.users.some(u => u.active && !u.isGM && u.character?.id === actor.id)) roster();
 });
 
@@ -413,6 +438,38 @@ Hooks.on("updateActor", (actor, changed) => {
 // permission levels, dimensions or note data. Unknown fields fail closed.
 const sightOnly = new Set(["_id", "_stats", "backgroundColor", "darkness", "environment", "fog",
   "lights", "playlist", "playlistSound", "sounds", "tiles", "tokens", "walls", "weather"]);
+
+// Only edits with a known, local projection can use a delta. Permissions,
+// module flags, bulk embedded updates and unknown changes require eviction.
+const localFields = {
+  Actor: ["name", "type", "prototypeToken", "system", "img"],
+  Item: ["name", "type", "system", "img"],
+  JournalEntry: ["name"],
+  JournalEntryPage: ["name", "text", "title"],
+  Scene: ["name", "navName", "width", "height", "padding", "grid"],
+  Note: ["x", "y", "entryId", "pageId"]
+};
+
+function libraryChange(reader, kind, action, doc, changed) {
+  if (doc?.parent?.isToken || doc?.isToken) return;
+  if (doc?.inCompendium || doc?.parent?.inCompendium) {
+    if (reader.incremental) reader.invalidate();
+    return;
+  }
+  if (action === "update") {
+    if (!changed || typeof changed !== "object") return reader.invalidate();
+    const fields = Object.keys(changed).map(key => key.split(".", 1)[0]);
+    if (kind === "Scene" && fields.every(field => sightOnly.has(field))) return reader.checkVisibility();
+    if (!fields.every(field => ["_id", "_stats", "sort"].includes(field) ||
+        localFields[kind].includes(field))) return reader.invalidate();
+    if (kind === "Item" && [...Object.keys(changed), ...Object.keys(changed.system ?? {})]
+        .some(key => /^(?:system\.)?(?:-=)?(?:identified|identification)(?:\.|$)/.test(key))) {
+      return reader.invalidate();
+    }
+  }
+  const uuid = kind === "Note" ? doc?.parent?.uuid : doc?.uuid;
+  reader.changed(uuid, action !== "update");
+}
 
 // Only attach library listeners while a desktop actually has a library open.
 // The roster and chat subscription remain independent of the library.
@@ -423,16 +480,15 @@ function observeLibrary(reader) {
   for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note"]) {
     for (const action of ["create", "update", "delete"]) {
       if (kind === "Actor" && action === "update") continue;
-      on(action + kind, (doc, changed) => {
-        if (doc.inCompendium || doc.parent?.inCompendium || doc.parent?.isToken || doc.isToken) return;
-        if (kind === "Scene" && action === "update" && changed &&
-            Object.keys(changed).every(k => sightOnly.has(k.split(".", 1)[0]))) return sight();
-        reader.invalidate();
-      });
+      on(action + kind, (doc, changed) => libraryChange(reader, kind, action, doc, changed));
     }
   }
+  for (const event of ["createCompendium", "updateCompendium", "deleteCompendium"]) {
+    on(event, () => { if (reader.incremental) reader.invalidate(); });
+  }
   on("updateSetting", setting => {
-    if (["monks-enhanced-journal.allow-player", "monks-enhanced-journal.sheet-settings"].includes(setting.key)) {
+    if ((reader.incremental && setting.key === "core.compendiumConfiguration") ||
+        ["monks-enhanced-journal.allow-player", "monks-enhanced-journal.sheet-settings"].includes(setting.key)) {
       reader.invalidate();
     }
   });

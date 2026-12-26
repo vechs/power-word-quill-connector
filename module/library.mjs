@@ -1,12 +1,20 @@
 // Opt-in requests run on the paired user's Foundry client. A GM's projection
 // and journal review never transit a player's socket or the chat feed.
 import { clean } from "./events.mjs";
+import { inspectPack, packLink, packList } from "./packs.mjs";
+
+// Share the inert formatter, title checks and world link permissions with
+// the read-only pack projection.
+export { enrich, identified, itemBody, journalView, label, resolveLink };
 
 const MODULE = "power-word-quill-connector";
 const MARK = "pwqHandout";
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const UUID = /^(?:Actor|Item|Scene|JournalEntry)\.[a-zA-Z0-9_-]{1,64}(?:\.(?:Item|JournalEntryPage)\.[a-zA-Z0-9_-]{1,64})?$/;
 const SIZE = 4 * 1024 * 1024;
+const LIST_BYTES = SIZE - 131072;
+const SYNC_BYTES = LIST_BYTES - 65536; // room for the pack directory
+const LIST_ROWS = 10000;
 const encoder = new TextEncoder();
 const fail = code => ({ op: "error", code });
 function label(s, limit = 160) {
@@ -96,11 +104,11 @@ function webLink(value) {
   } catch { return; }
 }
 
-// A label from the visible text is sufficient for a compendium link. Never
-// query a pack or disclose its identifier. World targets need their own grant.
+// Keep an explicit label inert unless the reader has already opened that
+// pack and the current index target is still readable. Never load a link.
 function documentLink(id, resolve) {
-  if (id?.startsWith("Compendium.")) return { link: true };
   const target = id.split("#", 1)[0];
+  if (target.startsWith("Compendium.")) return resolve(target) ?? { link: true };
   if (UUID.test(target)) return resolve(target);
 }
 
@@ -318,7 +326,7 @@ function mapPins(scene, allowed, gm) {
     if (!ID.test(note.entryId ?? "") || !ID.test(note.pageId ?? "")) continue;
     const uuid = `JournalEntry.${note.entryId}.JournalEntryPage.${note.pageId}`;
     const x = (note.x - sceneX) / sceneWidth, y = (note.y - sceneY) / sceneHeight;
-    if (allowed.has(uuid) && x >= 0 && x <= 1 && y >= 0 && y <= 1) pins.push({ uuid, x, y });
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1 && allowed(uuid)) pins.push({ uuid, x, y });
     if (pins.length === 512) break;
   }
   return pins;
@@ -331,10 +339,12 @@ function readableName(doc, gm, kind, name = doc?.name) {
   if (title && !enrich.test(title)) return title;
 }
 
+// Direct world collection lookups only. Never follow an arbitrary Foundry UUID.
+const find = (docs, id) => docs.get ? docs.get(id) : docs.find(doc => doc.id === id);
+const rootOf = uuid => uuid.split(".", 2).join(".");
+
 function resolveLink(uuid, gm, view) {
   const [type, id, child, childId] = uuid.split(".");
-  // Direct collection lookups only. Never follow an arbitrary Foundry UUID.
-  const find = (docs, key) => docs.get ? docs.get(key) : docs.find(d => d.id === key);
   const target = (doc, kind, name) => {
     if (doc?.uuid !== uuid) return;
     const title = readableName(doc, gm, kind, name);
@@ -396,12 +406,29 @@ function itemBody(item, resolve) {
   return body;
 }
 
-async function inspect(gm, uuid, rich = false, revision = (doc, managed) => digest(version(doc, managed))) {
+async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [rootOf(uuid)] }) {
   const players = gm ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
-  // For a single read inspect only its carrier and related records.
-  const include = doc => !uuid || uuid === doc.uuid || uuid.startsWith(doc.uuid + ".");
-  const map = uuid?.startsWith("Scene.");
+  const limit = opened ? SYNC_BYTES : LIST_BYTES;
+  // Look up the current objects in Foundry, including after deletes. Never
+  // project the document handed to a hook or trust a previous access check.
+  function* selected(kind, collection) {
+    if (!roots) return yield* collection;
+    for (const root of roots) {
+      const [type, id] = root.split(".");
+      if (type !== kind) continue;
+      const doc = find(collection, id);
+      if (doc?.uuid === root) yield doc;
+    }
+  }
+  const view = journalView(gm);
+  const targets = new Map();
+  // Reuse a checked link or pin target only within this synchronous projection.
+  const resolve = id => {
+    if (!targets.has(id)) targets.set(id, id.startsWith("Compendium.") ?
+      packLink(id, gm, opened) : resolveLink(id, gm, view));
+    return targets.get(id);
+  };
   let truncated = false, bytes = 0;
   function add(doc, kind, parent = "", name = doc.name) {
     name = readableName(doc, gm, kind, name);
@@ -416,7 +443,7 @@ async function inspect(gm, uuid, rich = false, revision = (doc, managed) => dige
       audience: audience ?? [], revision: "", links: [] };
     // Reserve room for revisions, links, player names and framing.
     if (!uuid) bytes += encoder.encode(JSON.stringify(row)).length + 98;
-    if (!uuid && (bytes > SIZE - 131072 || rows.size >= 10000)) {
+    if (!uuid && (bytes > limit || rows.size >= LIST_ROWS)) {
       truncated = true;
       return;
     }
@@ -425,29 +452,27 @@ async function inspect(gm, uuid, rich = false, revision = (doc, managed) => dige
     return record;
   }
   function link(record, id) {
-    if (record.row.links.length >= 512 || (!uuid && (bytes += id.length + 4) > SIZE - 131072)) {
+    if (record.row.links.length >= 512 || (!uuid && (bytes += id.length + 4) > limit)) {
       truncated = true;
       return;
     }
     record.row.links.push(id);
   }
-  const view = journalView(gm);
-  for (const entry of game.journal) {
-    if ((!map && !include(entry)) || !permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
+  for (const entry of selected("JournalEntry", game.journal)) {
+    if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
     for (const page of entry.pages) {
-      if (!map && !include(page)) continue;
+      if (uuid && uuid !== page.uuid) continue;
       const subtype = view(page);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));
       if (record && subtype !== "native") record.row.subtype = subtype;
     }
   }
-  for (const actor of game.actors) {
-    if (!include(actor)) continue;
+  for (const actor of selected("Actor", game.actors)) {
     const owner = add(actor, "actor");
     if (!owner) continue;
     for (const item of actor.items) {
-      if (uuid && uuid !== actor.uuid && !include(item)) continue;
+      if (uuid && uuid !== actor.uuid && uuid !== item.uuid) continue;
       const child = add(item, "item", owner.row.name);
       if (child) {
         link(child, actor.uuid);
@@ -455,28 +480,21 @@ async function inspect(gm, uuid, rich = false, revision = (doc, managed) => dige
       }
     }
   }
-  for (const item of game.items) if (include(item)) add(item, "item");
-  for (const scene of game.scenes) {
-    if (!include(scene)) continue;
+  for (const item of selected("Item", game.items)) add(item, "item");
+  for (const scene of selected("Scene", game.scenes)) {
     const record = add(scene, "scene", "", !gm && scene.navName ? scene.navName : scene.name);
     if (!record) continue;
-    record.pins = mapPins(scene, rows, gm);
+    record.pins = mapPins(scene, roots ? resolve : id => rows.has(id), gm);
     for (const id of new Set(record.pins.map(pin => pin.uuid))) link(record, id);
   }
   if (uuid) {
     const record = rows.get(uuid);
     if (!record) return fail("denied");
     const { row, doc, pins } = record;
-    // Reuse a checked target only during this synchronous read.
-    const targets = new Map();
-    const resolve = id => {
-      if (!targets.has(id)) targets.set(id, resolveLink(id, gm, view));
-      return targets.get(id);
-    };
     let body;
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !row.subtype, rich, resolve);
     else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, resolve);
-    else body = { text: row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
+    else body = { text: row.links.map(id => pins ? resolve(id).name : rows.get(id).row.name).join("\n"), secret: "" };
     row.revision = await revision(doc, row.managed);
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
@@ -590,6 +608,75 @@ async function publish(request, active, signal) {
   return { op: "published", uuid: result.uuid, revision: await digest(version(result, true)) };
 }
 
+// Only retain list metadata actually delivered to this reader. Group by
+// carrier so a delete can remove its formerly readable children without
+// leaking IDs from a hook, or walking unaffected documents.
+function indexRows(docs) {
+  const groups = new Map();
+  let bytes = 0;
+  for (const row of docs) {
+    const root = rootOf(row.uuid);
+    if (!groups.has(root)) groups.set(root, new Map());
+    const json = JSON.stringify(row);
+    // Allow the same slack as inspect() for framing and link separators.
+    const size = encoder.encode(json).length + 35 + row.links.length;
+    groups.get(root).set(row.uuid, { json, size });
+    bytes += size;
+  }
+  return { groups, count: docs.length, bytes };
+}
+
+function pinned(uuid, gm) {
+  const [, entry, , page] = uuid.split(".");
+  for (const scene of gm ? game.scenes : [globalThis.canvas?.scene]) {
+    for (const note of scene?.notes ?? []) {
+      if (note.entryId === entry && (!page || note.pageId === page)) return true;
+    }
+  }
+  return false;
+}
+
+// Construct a candidate change without consuming the queue. A hook can still
+// cancel an asynchronous projection, or a size limit force a fresh list.
+function changes(previous, roots, dirty, list, base) {
+  if (list.truncated) return;
+  const next = indexRows(list.docs);
+  const upsert = [], remove = [];
+  let count = previous.count + next.count, bytes = previous.bytes + next.bytes;
+  for (const root of roots) {
+    const current = next.groups.get(root);
+    for (const [id, old] of previous.groups.get(root) ?? []) {
+      --count;
+      bytes -= old.size;
+      if (current?.has(id)) continue;
+      if (id.startsWith("JournalEntry.") && pinned(id, list.gm)) return;
+      remove.push(id);
+    }
+  }
+  if (count > LIST_ROWS || bytes > SYNC_BYTES) return;
+  for (const row of list.docs) {
+    const root = rootOf(row.uuid);
+    const old = previous.groups.get(root)?.get(row.uuid);
+    // A page appearing or disappearing can change another scene's pins.
+    if (row.kind === "journal" && !old && pinned(row.uuid, list.gm)) return;
+    if (row.kind === "scene" && row.links.some(id => !previous.groups.get(rootOf(id))?.has(id))) return;
+    if (dirty.has(row.uuid) || old?.json !== next.groups.get(root).get(row.uuid).json) upsert.push(row);
+  }
+  if (upsert.length + remove.length > LIST_ROWS ||
+      remove.reduce((total, id) => total + id.length + 3, next.bytes) > LIST_BYTES) return;
+  return {
+    response: { op: "delta", base, seq: base + 1, upsert, remove },
+    commit() {
+      for (const root of roots) {
+        if (next.groups.has(root)) previous.groups.set(root, next.groups.get(root));
+        else previous.groups.delete(root);
+      }
+      previous.count = count;
+      previous.bytes = bytes;
+    }
+  };
+}
+
 // Browser session IDs are scoped to this relay socket. An earlier async
 // review, read or list can never respond to a replacement desktop.
 export class Library {
@@ -615,6 +702,8 @@ export class Library {
     this.current = this.session = undefined;
     this.stopObserving?.();
     this.stopObserving = this.revisions = this.lastVisibility = undefined;
+    this.snapshot = this.dirty = this.opened = this.seq = undefined;
+    this.incremental = this.fullPending = false;
     this.pendingVisibility = false;
     clearTimeout(this.refresh);
     this.refresh = undefined;
@@ -623,7 +712,7 @@ export class Library {
   visibility() {
     if (this.gm) return "";
     const scene = globalThis.canvas?.scene;
-    const visible = [];
+    const visible = [scene?.uuid];
     for (const n of scene?.notes ?? []) {
       if (n.hidden || !n.entryId || !n.pageId) continue;
       const pin = n.object;
@@ -646,13 +735,32 @@ export class Library {
     const state = this.visibility();
     if (state === this.lastVisibility) return;
     this.lastVisibility = state;
+    this.invalidate();
+  }
+
+  changed(uuid, structural = false) {
+    if (!this.valid()) return this.socket.close();
+    if (!this.session) return;
+    if (!this.snapshot || !UUID.test(uuid) || this.dirty.size >= LIST_ROWS ||
+        (structural && uuid.startsWith("JournalEntry.") && pinned(uuid, this.gm))) return this.invalidate();
+    this.dirty.add(uuid);
     this.epoch++;
+    this.scheduleRefresh();
   }
 
   invalidate() {
     if (!this.valid()) return this.socket.close();
     if (!this.session) return;
     this.epoch++;
+    if (this.incremental) {
+      this.snapshot = undefined;
+      this.opened = new Set();
+      this.dirty.clear();
+      this.sentEpoch = this.epoch;
+      if (!this.fullPending) this.send({ invalidate: true });
+      this.fullPending = true;
+      return;
+    }
     this.scheduleRefresh();
   }
 
@@ -666,7 +774,7 @@ export class Library {
       this.flushVisibility();
       if (this.sentEpoch === this.epoch) return;
       this.sentEpoch = this.epoch;
-      this.send({ invalidate: true });
+      this.send(this.snapshot ? { invalidate: true, delta: true } : { invalidate: true });
     }, 100);
   }
 
@@ -687,7 +795,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich }) {
+  async handle({ session, request, close, rich, sync }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -696,39 +804,90 @@ export class Library {
     if (!session || this.current || !request || (this.session && this.session !== session)) return this.socket.close();
     if (!this.session) {
       this.session = session;
+      this.dirty = new Set();
+      this.seq = 0;
       this.revisions = new WeakMap();
       this.sentEpoch = this.epoch;
       this.lastVisibility = this.visibility();
       this.stopObserving = this.observe?.(this);
     }
+    this.incremental = sync === 1;
+    if (this.incremental) this.opened ??= new Set();
+    else {
+      this.snapshot = this.opened = undefined;
+      this.dirty.clear();
+    }
     this.current = new AbortController();
     const signal = this.current.signal, epoch = this.epoch;
     const active = () => !signal.aborted && this.valid();
-    let response;
+    const revision = (doc, managed) => {
+      if (signal.aborted || this.epoch !== epoch) throw Error();
+      return this.revision(doc, managed);
+    };
+    const syncing = this.incremental && request.op === "sync";
+    const reading = request.op === "read" && UUID.test(request.uuid);
+    const pack = this.incremental && (request.op === "pack" ||
+      (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
+    let response, delta;
     try {
       if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
-      else if (request.op === "list" || (request.op === "read" && UUID.test(request.uuid))) {
-        response = await inspect(this.gm, request.uuid, rich === 1, (doc, managed) => {
-          if (signal.aborted || this.epoch !== epoch) throw Error();
-          return this.revision(doc, managed);
-        });
+      else if (pack) {
+        // Commit navigation only after the epoch and response size checks.
+        response = await inspectPack(this.gm, request, this.opened, rich === 1, active);
         if (signal.aborted) return;
         this.flushVisibility();
-        if (!active() || this.epoch !== epoch) response = fail("denied");
+      } else if (request.op === "list" || reading || syncing) {
+        if (syncing && this.snapshot && request.since === this.seq) {
+          const roots = new Set(Array.from(this.dirty, rootOf));
+          const part = await inspect(this.gm, revision, { roots, opened: this.opened });
+          if (signal.aborted) return;
+          if (this.epoch !== epoch) throw Error();
+          delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
+        }
+        response = delta?.response ?? await inspect(this.gm, revision,
+          { uuid: reading ? request.uuid : undefined, rich: rich === 1, opened: this.opened });
+        if (signal.aborted) return;
+        if (this.incremental && response.op === "list") {
+          response.seq = this.seq + 1;
+          response.packs = packList(this.gm, () => { response.truncated = true; });
+        }
+        this.flushVisibility();
       } else response = fail("denied");
     } catch {
-      response = fail(this.epoch !== epoch ? "denied" : "unavailable");
+      response = fail("unavailable");
     }
     if (signal.aborted) return;
     if (!this.valid()) return this.socket.close();
     this.current = undefined;
+    if (this.epoch !== epoch && request.op !== "publish") {
+      // An unrelated edit does not revoke this reader. Still return denied
+      // if the requested document itself disappeared or lost permission.
+      const denied = response.code === "denied" ||
+        (reading && !resolveLink(request.uuid, this.gm, journalView(this.gm)));
+      response = fail(this.incremental && !denied ? "stale" : "denied");
+    }
     let encoded = JSON.stringify(response);
     if (encoder.encode(encoded).length > SIZE) {
       if (response.doc?.blocks) {
         delete response.doc.blocks;
         encoded = JSON.stringify(response);
       }
-      if (encoder.encode(encoded).length > SIZE) encoded = JSON.stringify(fail("unavailable"));
+      if (encoder.encode(encoded).length > SIZE) {
+        response = fail("unavailable");
+        encoded = JSON.stringify(response);
+      }
+    }
+    if (response.op === "pack") this.opened = new Set([response.pack]);
+    if (this.incremental && (response.op === "list" || response.op === "delta")) {
+      if (response.op === "delta") delta.commit();
+      else {
+        this.opened.clear();
+        this.snapshot = response.truncated ? undefined : indexRows(response.docs);
+      }
+      this.seq = response.seq;
+      this.dirty.clear();
+      this.sentEpoch = this.epoch;
+      this.fullPending = false;
     }
     // The v1 module socket has a 64 KiB limit, including JSON escaping.
     for (let offset = 0; offset < encoded.length;) {

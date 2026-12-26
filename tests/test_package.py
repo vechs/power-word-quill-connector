@@ -34,7 +34,7 @@ class Package(unittest.TestCase):
             self.assertEqual(metadata["download"], f"{repo}/releases/download/{tag}/{archive}")
             self.assertEqual({item.name for item in release.iterdir()}, {"module.json", archive})
             with ZipFile(release / archive) as installer:
-                self.assertEqual(set(installer.namelist()), {"module.json", "main.mjs", "events.mjs", "library.mjs"})
+                self.assertEqual(set(installer.namelist()), {"module.json", "main.mjs", "events.mjs", "library.mjs", "packs.mjs"})
                 self.assertEqual(installer.read("module.json"), data)
                 for name in package.SCRIPTS:
                     self.assertEqual(installer.read(name), (package.ROOT / "module" / name).read_bytes())
@@ -52,7 +52,7 @@ class Package(unittest.TestCase):
             self.assertEqual(manifest["download"], base + "/" + archive)
             self.assertEqual({p.name for p in public.iterdir()}, {"module.json", archive})
             with ZipFile(public / archive) as release, ZipFile(root / "power-word-quill-connector.zip") as manual:
-                self.assertEqual(set(release.namelist()), {"module.json", "events.mjs", "main.mjs", "library.mjs"})
+                self.assertEqual(set(release.namelist()), {"module.json", "events.mjs", "main.mjs", "library.mjs", "packs.mjs"})
                 self.assertEqual(json.loads(release.read("module.json")), manifest)
                 self.assertEqual(set(manual.namelist()), {"power-word-quill-connector/" + name for name in release.namelist()})
                 for name in package.SCRIPTS:

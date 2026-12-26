@@ -1,0 +1,340 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { inspectPack, packLink, packList } from "../module/packs.mjs";
+import { fixture, documentOf, element, leaf, gm, player, markup, MEJ, monk } from "./library-fixture.mjs";
+
+function setup(user = player) {
+  const { game, library, page, socket } = fixture(user);
+  game.packs = new Map();
+  const opened = new Set(), calls = [];
+  const run = async (request, rich = true) => {
+    const result = await inspectPack(user.isGM, request, opened, rich);
+    if (result.op === "pack") {
+      opened.clear();
+      opened.add(result.pack);
+    }
+    return result;
+  };
+  function add(type = "Item", id = "guide.gear", title = "Gear") {
+    const docs = new Map();
+    const pack = {
+      collection: id, documentName: type, title, visible: true, level: 2,
+      index: new Map(), getUuid: key => `Compendium.${id}.${type}.${key}`,
+      getUserLevel(who) { assert.equal(who, user); return this.level; },
+      testUserPermission(who, level) { assert.equal(who, user); return this.level >= level; },
+      async getIndex({ fields }) { calls.push([id, fields]); return this.index; },
+      async getDocument(key) { calls.push([id, key]); return docs.get(key); },
+      getDocuments() { assert.fail("Unexpected bulk fetch"); }
+    };
+    game.packs.set(id, pack);
+    function addDoc(key, name, index = {}, more = {}) {
+      const uuid = pack.getUuid(key), _stats = { modifiedTime: 1 };
+      pack.index.set(key, { _id: key, uuid, name, _stats, ...index });
+      const doc = documentOf(uuid, name, 2, { _stats, pack: id, inCompendium: true, ...more });
+      docs.set(key, doc);
+      return doc;
+    }
+    return { pack, addDoc, list: { op: "pack", pack: id } };
+  }
+  return { add, run, game, opened, calls, library, page, socket };
+}
+
+const read = doc => ({ op: "read", uuid: doc.uuid });
+const denied = { op: "error", code: "denied" };
+
+test("directory uses only visible supported pack metadata and persistent Observer grants", async () => {
+  const { add, calls, game, run } = setup();
+  add();
+  add("JournalEntry", "adventure-atlas.books", "Atlas");
+  add("Actor", "world.folk", "Folk");
+  add("Macro", "world.macros");
+  add("Scene", "world.maps");
+  add("Actor", "world.bad.extra");
+  add("Actor", "world.unsafe", "@UUID[Item.private]");
+  add("Actor", "world.html", "<b>Private</b>");
+  add("Actor", "world.limited").pack.level = 1;
+  add("Actor", "world.temp").pack.getUserLevel = () => 0;
+  add("Actor", "world.no").pack.testUserPermission = () => false;
+  add("Actor", "world.hidden").pack.visible = false;
+  assert.deepEqual(packList(false), [
+    { id: "guide.gear", name: "Gear", kind: "item" },
+    { id: "adventure-atlas.books", name: "Atlas", kind: "journal" },
+    { id: "world.folk", name: "Folk", kind: "actor" }
+  ]);
+  for (const pack of ["world.limited", "world.temp", "world.no", "world.hidden", "world.macros", "bad"]) {
+    assert.deepEqual(await run({ op: "pack", pack }), denied);
+  }
+  for (const uuid of ["Compendium.world.hidden.Actor.key", "Compendium.guide.gear.Actor.key",
+    "Compendium.guide.gear.Item.key.", "Compendium.guide.gear.Item.key.Item.extra", "Item.key"]) {
+    assert.deepEqual(await run({ op: "read", uuid }), denied);
+  }
+  game.users.activeGM = undefined;
+  assert.deepEqual(packList(false), []);
+  assert.deepEqual(calls, []);
+});
+
+test("index projects safe names, binds conditional responses to access, and never loads the pack", async () => {
+  const { add, calls, run } = setup();
+  const { pack, addDoc, list } = add();
+  const item = addDoc("key", "Copper key", {
+    ownership: { default: 0, reader: 2 }, system: { identification: { status: "identified" } },
+    flags: { private: "Hidden" }, img: "private.webp"
+  });
+  addDoc("hidden", "Secret name", { ownership: { default: 3, reader: 0 } });
+  addDoc("limited", "Private", { ownership: { default: 1 } });
+  addDoc("temp", "Private", { visible: false });
+  addDoc("false", "Private", { system: { identified: false } });
+  addDoc("unknown", "Private", { system: { identification: { status: "unidentified" } } });
+  addDoc("uncertain", "Private", { system: { identified: "unknown" } });
+  addDoc("other", "Private", { uuid: "Compendium.guide.other.Item.key" });
+  addDoc("bad", "@Check[DC:20]");
+  addDoc("bad.id", "Private");
+  addDoc("script", "<img>");
+  addDoc("oops", "Private");
+  pack.invalidDocumentIds = new Set(["oops"]);
+  const result = await run(list);
+  assert.deepEqual(calls, [["guide.gear", ["name", "ownership", "_stats.modifiedTime",
+    "system.identified", "system.identification.status"]]]);
+  assert.match(result.revision, /^[a-f0-9]{64}$/);
+  const [row] = result.docs;
+  assert.match(row.revision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(result.docs, [{ uuid: item.uuid, name: "Copper key", parent: "Gear", kind: "item",
+    revision: row.revision, access: "observer", managed: false, audience: [], links: [] }]);
+  assert.deepEqual(await run({ ...list, revision: result.revision }), {
+    ...result, unchanged: true, docs: []
+  });
+  const key = pack.index.get("key");
+  pack.level = 3;
+  assert.equal((await run({ ...list, revision: result.revision })).unchanged, true);
+  key.ownership.reader = 3;
+  const promoted = await run({ ...list, revision: result.revision });
+  assert.equal(promoted.docs[0].access, "owner");
+  assert.equal(promoted.unchanged, false);
+  pack.level = 2;
+  key._stats.modifiedTime++;
+  const changed = await run({ ...list, revision: result.revision });
+  assert.equal(changed.unchanged, false);
+  assert.notEqual(changed.docs[0].revision, row.revision);
+  key.ownership.reader = 0;
+  const revoked = await run({ ...list, revision: changed.revision });
+  assert.deepEqual(revoked.docs, []);
+  assert.equal(revoked.unchanged, false);
+  assert.deepEqual(await run(read(item)), denied);
+  assert.ok(calls.every(([, fields]) => Array.isArray(fields)));
+});
+
+test("opened pack links require a fresh visible index target and never trigger lookups in other packs", async () => {
+  const { add, opened, calls, run } = setup();
+  const { pack, addDoc, list } = add();
+  const key = addDoc("key", "Copper key");
+  const resolve = () => packLink(key.uuid, false, opened);
+  assert.equal(resolve(), undefined);
+  await run(list);
+  assert.deepEqual(resolve(), { uuid: key.uuid, name: key.name });
+  const pack2 = add("JournalEntry", "world.atlas", "Atlas");
+  const book = pack2.addDoc("book", "Map");
+  book.pages = [documentOf(book.uuid + ".JournalEntryPage.p", "Place", 2,
+    { parent: book, type: "text", text: { content: "Page" } })];
+  markup(element("P", [leaf(`See @UUID[${key.uuid}]{this}, @UUID[Compendium.unknown.pack.Item.item]{that} and @UUID[Item.key].`)]));
+  const { doc } = await run(read(book));
+  assert.deepEqual(doc.blocks[1].runs.filter(run => run.uuid || run.link), [
+    { text: "this", uuid: key.uuid }, { text: "that", link: true }, { text: "Copper key", uuid: "Item.key" }
+  ]);
+  pack.index.get("key").system = { identified: false };
+  assert.equal(resolve(), undefined);
+  pack.index.get("key").system.identified = true;
+  pack.level = 1;
+  assert.equal(resolve(), undefined);
+  assert.deepEqual(calls.map(([name]) => name), ["guide.gear", "world.atlas", "world.atlas"]);
+});
+
+test("GM and player receive only identified item details, never secrets or mutable handouts", async () => {
+  for (const user of [gm, player]) {
+    const { add, run, calls } = setup(user);
+    const { addDoc, list } = add();
+    const doc = addDoc("lev", "Levitation", {}, {
+      type: "spell", flags: { private: "Secret" }, system: { description: { value: "Spell", gm: "Hidden" }, level: 2 }
+    });
+    addDoc("unknown", "Private", { system: { identified: { value: false } } });
+    const { docs } = await run(list);
+    assert.equal(docs.length, 1);
+    const { doc: body } = await run(read(doc));
+    assert.deepEqual(body, { ...docs[0], text: "Public text", secret: "",
+      blocks: [{ kind: "paragraph", runs: [{ text: "Public " }, { text: "text", bold: true }] }],
+      details: [{ label: "Type", value: "spell" }, { label: "Level", value: "2" }] });
+    assert.equal(calls.filter(([, key]) => key === "lev").length, 1);
+    assert.deepEqual((await run(read(doc), false)).doc, { ...docs[0], text: "Public text", secret: "" });
+    doc.isIdentified = false;
+    assert.deepEqual(await run(read(doc)), denied);
+    assert.deepEqual(await run({ op: "publish", uuid: doc.uuid }), denied);
+  }
+});
+
+test("journal read checks page ownership, order, supported Monk’s sheets and hidden description settings", async () => {
+  const { add, run, game, calls } = setup();
+  const prefs = monk(game);
+  const { addDoc, list } = add("JournalEntry", "atlas.books", "Atlas");
+  const doc = addDoc("book", "Log");
+  const page = (id, name, extra = {}) => documentOf(`${doc.uuid}.JournalEntryPage.${id}`, name, 2,
+    { type: "text", parent: doc, text: { content: "Body" }, sort: 1, ...extra });
+  const native = page("port", "First port", { ownership: { default: -1 } });
+  const friend = page("friend", "A friend", { sort: 2, flags: { [MEJ]: { type: "person", notes: "Private" } } });
+  doc.pages = [friend, native, page("invisible", "Hidden", { visible: false }), page("wrong", "Hidden", { parent: {} }),
+    page("temp", "Hidden", { ownership: { default: 0 } }), page("rare", "Hidden", { getUserLevel: () => 1 }),
+    page("secret", "Hidden", { testUserPermission: () => false }), page("image", "Hidden", { type: "image" }),
+    page("notes", "Hidden", { flags: { [MEJ]: { type: "shop" } } })];
+  const { docs } = await run(list);
+  assert.deepEqual(calls, [["atlas.books", ["name", "ownership", "_stats.modifiedTime"]]]);
+  const { doc: body } = await run(read(doc));
+  assert.equal(body.revision, docs[0].revision);
+  assert.equal(body.text, "First port\nPublic text\n\nA friend\nPublic text");
+  assert.equal(body.secret, "");
+  assert.deepEqual(body.blocks.filter(b => b.kind === "heading").map(b => b.runs[0].text), ["First port", "A friend"]);
+  assert.doesNotMatch(JSON.stringify(body), /private|hidden|flags|secret page|shop/i);
+  prefs["sheet-settings"].person = { tabs: { description: { shown: false } } };
+  assert.equal((await run(read(doc))).doc.text, "First port\nPublic text");
+  prefs["sheet-settings"] = {};
+  prefs["allow-player"] = false;
+  native.ownership = { default: 2, reader: 0 };
+  assert.deepEqual(await run(read(doc)), denied);
+  assert.deepEqual(await run(read(friend)), denied);
+});
+
+test("actor summary omits private inventory, statistics and untrusted child records", async () => {
+  const { add, run } = setup();
+  const doc = add("Actor", "guide.folk").addDoc("crew", "Navigator");
+  const gear = (id, name, extra = {}) => documentOf(`${doc.uuid}.Item.${id}`, name, 2, { parent: doc, ...extra });
+  doc.items = [gear("chart", "Chart"), gear("map", "Hidden", { testUserPermission: () => false }),
+    gear("key", "Hidden", { system: { identified: false } }), gear("food", "Hidden", { parent: null })];
+  doc.system = { stats: { health: 17 }, notes: "Private" };
+  const result = await run(read(doc));
+  assert.equal(result.doc.text, "Chart");
+  assert.doesNotMatch(JSON.stringify(result), /Private|Hidden|health|stats/);
+});
+
+test("combined journal layouts degrade to complete plain text and exclude secrets for the GM", async () => {
+  const { add, run } = setup(gm);
+  const book = add("JournalEntry", "atlas.books").addDoc("book", "Atlas");
+  book.pages = Array.from({ length: 1025 }, (_, i) => documentOf(
+    `${book.uuid}.JournalEntryPage.p${i}`, "Chapter " + i, 2,
+    { type: "text", parent: book, text: { content: "Page" } }
+  ));
+  const { doc } = await run(read(book));
+  assert.equal(doc.blocks, undefined);
+  assert.equal(doc.secret, "");
+  assert.equal(doc.text.split("\n\n").length, 1025);
+  assert.ok(doc.text.endsWith("Chapter 1024\nPublic text"));
+  assert.doesNotMatch(doc.text, /Private/);
+});
+
+test("late document and index results cannot cross a revoked permission or a replacement pack", async () => {
+  const { add, run, game, opened } = setup();
+  const { pack, addDoc, list } = add();
+  const doc = addDoc("key", "Copper key");
+  const pending = run(list);
+  pack.level = 1;
+  assert.deepEqual(await pending, denied);
+  assert.equal(opened.size, 0);
+  pack.level = 2;
+  pack.getDocument = async () => { doc.visible = false; return doc; };
+  assert.deepEqual(await run(read(doc)), denied);
+  doc.visible = true;
+  pack.getDocument = async () => { pack.index.get("key").system = { identified: false }; return doc; };
+  assert.deepEqual(await run(read(doc)), denied);
+  delete pack.index.get("key").system;
+  pack.getDocument = async () => { game.packs.set(pack.collection, { ...pack }); return doc; };
+  assert.deepEqual(await run(read(doc)), denied);
+});
+
+test("oversize index truncates before wire limits and keeps unrequested document bodies in Foundry", async () => {
+  const { add, run, calls } = setup();
+  const { pack, list } = add();
+  for (let i = 0; i < 10001; i++) pack.index.set(String(i), { _id: String(i), name: "Map " + i });
+  const result = await run(list);
+  assert.equal(result.docs.length, 10000);
+  assert.equal(result.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4 * 1024 * 1024);
+  assert.equal(calls.length, 1);
+});
+
+test("a large visible pack directory reports truncation and fits the reserved UTF-8 budget", () => {
+  const { add, calls } = setup();
+  for (let i = 0; i < 513; i++) add("Actor", "world.people-" + i);
+  let truncated = false;
+  assert.equal(packList(false, () => { truncated = true; }).length, 512);
+  assert.equal(truncated, true);
+  for (const pack of game.packs.values()) pack.title = "海".repeat(160);
+  truncated = false;
+  const long = packList(false, () => { truncated = true; });
+  assert.equal(truncated, true);
+  assert.ok(long.length > 0 && Buffer.byteLength(JSON.stringify(long)) <= 65536);
+  assert.deepEqual(calls, []);
+});
+
+// Exercise the real Library session/chunk boundary and its negotiated
+// capability alongside the existing world reads.
+function bridge() {
+  const { add, calls, library, page, socket } = setup();
+  const { addDoc, pack, list } = add();
+  const item = addDoc("key", "Copper key");
+  const frames = [];
+  socket.send = raw => frames.push(JSON.parse(raw));
+  async function send(request, sync = 1, session = "first") {
+    frames.length = 0;
+    await library.handle({ session, request, sync, rich: 1 });
+    const chunks = frames.filter(frame => typeof frame.chunk === "string");
+    if (!chunks.length) return;
+    assert.ok(chunks.every(frame => frame.session === session && frame.library === 2));
+    assert.equal(chunks.at(-1).last, true);
+    return JSON.parse(chunks.map(frame => frame.chunk).join(""));
+  }
+  return { item, list, page, pack, library, calls, send, frames };
+}
+
+test("only a negotiated session browses packs, activates links and revalidates a cached index", async () => {
+  const { item, list, page, pack, library, calls, send } = bridge();
+  markup(element("P", [leaf(`@UUID[${item.uuid}]{The key}`)]));
+  const inert = [{ text: "The key", link: true }];
+  const worldLink = async (session = "first") => (await send(read(page), 1, session)).doc.blocks[0].runs;
+  assert.equal((await send({ op: "list" }, 0)).packs, undefined);
+  assert.deepEqual(await send(list, 0), denied);
+  assert.deepEqual(await send(read(item), 0), denied);
+  const world = await send({ op: "list" });
+  assert.deepEqual(world.packs, [{ id: pack.collection, name: "Gear", kind: "item" }]);
+  assert.ok(world.docs.every(doc => !doc.uuid.startsWith("Compendium.")));
+  assert.deepEqual(await worldLink(), inert);
+  assert.deepEqual(calls, []);
+  const index = await send(list);
+  assert.equal(index.docs.length, 1);
+  assert.deepEqual(await worldLink(), [{ text: "The key", uuid: item.uuid }]);
+  assert.equal((await send(read(item))).doc.revision, index.docs[0].revision);
+  const cached = { ...list, revision: index.revision };
+  assert.deepEqual(await send(cached), { ...index, unchanged: true, docs: [] });
+  library.invalidate();
+  assert.deepEqual(await worldLink(), inert);
+  await send(cached);
+  await library.handle({ session: "first", close: true });
+  assert.deepEqual(await worldLink("second"), inert);
+  assert.deepEqual(await send(cached, 1, "second"), { ...index, unchanged: true, docs: [] });
+  await send({ op: "list" }, 1, "second");
+  assert.deepEqual(await worldLink("second"), inert);
+  await send(cached, 1, "second");
+  pack.level = 0;
+  assert.deepEqual(await worldLink("second"), inert);
+  assert.deepEqual(await send(cached, 1, "second"), denied);
+  assert.deepEqual(await send(read(item), 1, "second"), denied);
+  assert.deepEqual((await send({ op: "list" }, 1, "second")).packs, []);
+  library.close();
+});
+
+test("closing while getIndex is pending stops the document fetch and discards stale pack responses", async () => {
+  const { send, pack, library, item, calls, frames } = bridge();
+  let release;
+  pack.getIndex = () => new Promise(resolve => { release = resolve; });
+  const pending = send(read(item));
+  await library.handle({ session: "first", close: true });
+  release(pack.index);
+  assert.equal(await pending, undefined);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(frames, []);
+});

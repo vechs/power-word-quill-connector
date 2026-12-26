@@ -1,0 +1,233 @@
+// Compendiums are independent of the world directory. Foundry owns the
+// lightweight indexes. Never fetch a document to enumerate a pack or link.
+import { digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
+
+const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
+const ID = /^[a-zA-Z0-9_-]{1,64}$/;
+const TYPES = new Map([["JournalEntry", "journal"], ["Actor", "actor"], ["Item", "item"]]);
+const SIZE = 4 * 1024 * 1024;
+const encoder = new TextEncoder();
+const denied = () => ({ op: "error", code: "denied" });
+const unavailable = () => ({ op: "error", code: "unavailable" });
+
+function title(raw) {
+  const name = label(raw);
+  if (name && !enrich.test(name)) return name;
+}
+
+function parse(uuid) {
+  if (typeof uuid !== "string") return;
+  // Only top-level pack entries have library records. Page and inventory
+  // permissions are checked through the selected document on each read.
+  const [prefix, scope, key, type, id, extra] = uuid.split(".");
+  const pack = scope + "." + key;
+  if (prefix === "Compendium" && extra === undefined && id !== undefined &&
+      PACK.test(pack) && TYPES.has(type) && ID.test(id) && !enrich.test(uuid)) return { pack, type, id };
+}
+
+function granted(doc, gm, level = CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) {
+  return doc?.visible === true && doc.testUserPermission?.(game.user, level) === true &&
+    (gm || doc.getUserLevel?.(game.user) >= level);
+}
+
+function describe(pack, gm) {
+  const id = pack?.collection, kind = TYPES.get(pack?.documentName);
+  if (!kind || typeof id !== "string" || !PACK.test(id) || enrich.test(id) ||
+      game.packs.get(id) !== pack || !granted(pack, gm)) return;
+  const name = title(pack.title);
+  if (name) return { id, name, kind };
+}
+
+function current(gm) {
+  return game.user?.active === true && (gm ? fullGM() : game.user.isGM === false && !!game.users.activeGM);
+}
+
+function publicItem(item) {
+  const known = item.system?.identified;
+  // Some systems have no identification mechanic. An existing but
+  // unrecognised identification field is insufficient to disclose a name.
+  return identified(item) && (known === undefined || known === true || known?.value === true) &&
+    (item.system?.identification === undefined || item.system.identification?.status === "identified");
+}
+
+export function packList(gm, onTruncated) {
+  const packs = [];
+  if (!current(gm)) return packs;
+  let bytes = 2;
+  for (const [key, pack] of game.packs?.entries() ?? []) {
+    const info = describe(pack, gm);
+    if (info?.id !== key) continue;
+    bytes += encoder.encode(JSON.stringify(info)).length + 1;
+    if (packs.length >= 512 || bytes > 65536) {
+      onTruncated?.();
+      break;
+    }
+    packs.push(info);
+  }
+  return packs;
+}
+
+// Index entries are plain objects. Apply the current role's pack ceiling and
+// narrower document grants, if present. Page titles are never index fields.
+function entryRow(pack, info, entry, gm, ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER)) {
+  const { INHERIT, OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  const id = entry?._id;
+  if (typeof id !== "string" || !ID.test(id) || enrich.test(id) || entry.visible === false ||
+      pack.invalidDocumentIds?.has(id) || (info.kind === "item" && !publicItem(entry))) return;
+  const permission = entry.ownership?.[game.user.id] ?? entry.ownership?.default;
+  if (!gm && permission !== undefined && permission !== INHERIT &&
+      permission !== OBSERVER && permission !== OWNER) return;
+  const name = title(entry.name), uuid = `Compendium.${info.id}.${pack.documentName}.${id}`;
+  if (!name || (entry.uuid !== undefined && entry.uuid !== uuid) || pack.getUuid(id) !== uuid) return;
+  const owner = ownsPack && (gm || permission !== OBSERVER);
+  return { uuid, kind: info.kind, name, parent: info.name, access: owner ? "owner" : "observer",
+    managed: false, audience: [], links: [], revision: "" };
+}
+
+// "opened" records navigation only. Validate the current pack and the
+// current indexed target synchronously, without triggering any pack loads.
+export function packLink(uuid, gm, opened) {
+  const target = parse(uuid);
+  if (!target || !opened?.has(target.pack) || !current(gm)) return;
+  const pack = game.packs.get(target.pack), info = describe(pack, gm);
+  if (!info || pack.documentName !== target.type) return;
+  const row = entryRow(pack, info, pack.index.get(target.id), gm);
+  if (row?.uuid === uuid) return { uuid, name: row.name };
+}
+
+function version(row, entry) {
+  const time = entry._stats?.modifiedTime;
+  return JSON.stringify([row.uuid, row.name, row.parent, row.access, Number.isFinite(time) ? time : null]);
+}
+
+function project(pack, info, gm) {
+  const docs = [], versions = [];
+  const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
+  let bytes = 0, truncated = false;
+  for (const [key, entry] of pack.index.entries()) {
+    if (entry?._id !== key) continue;
+    const row = entryRow(pack, info, entry, gm, ownsPack);
+    if (!row) continue;
+    bytes += encoder.encode(JSON.stringify(row)).length + 65;
+    if (docs.length >= 10000 || bytes > SIZE - 131072) {
+      truncated = true;
+      break;
+    }
+    docs.push(row);
+    versions.push(version(row, entry));
+  }
+  const input = JSON.stringify([game.world.id, game.user.id, gm, info, versions, truncated]);
+  return { input, versions, docs, truncated };
+}
+
+function childOf(child, parent, type, gm) {
+  return child?.parent === parent && child.documentName === type && typeof child.id === "string" && ID.test(child.id) &&
+    child.uuid === `${parent.uuid}.${type}.${child.id}` && granted(child, gm);
+}
+
+function inventory(doc, gm) {
+  const names = [];
+  for (const item of doc.items ?? []) {
+    if (!childOf(item, doc, "Item", gm) || !publicItem(item)) continue;
+    const name = title(item.name);
+    if (name) names.push(name);
+    if (names.length >= 512) break;
+  }
+  return { text: names.join("\n"), secret: "" };
+}
+
+function journal(doc, gm, rich, view, resolve) {
+  const { INHERIT, OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  const parts = [], blocks = [];
+  let size = 0, runs = 0;
+  for (const page of Array.from(doc.pages).sort((a, b) => a.sort - b.sort)) {
+    if (!childOf(page, doc, "JournalEntryPage", gm)) continue;
+    const permission = page.ownership?.[game.user.id] ?? page.ownership?.default;
+    if (!gm && permission !== INHERIT && !(permission >= OBSERVER)) continue;
+    const name = title(page.name), content = page.text?.content;
+    if (!name || !view(page) || typeof content !== "string") continue;
+    size += name.length + content.length;
+    if (size > SIZE) return unavailable();
+    const body = journalBody(content, false, rich, resolve);
+    if (!body.text) continue;
+    parts.push(name + "\n" + body.text);
+    // The relay limits cover the entire entry, including tables and our
+    // headings. Keep all readable plain text if the combined layout is large.
+    if (!rich || !body.blocks || blocks.length + body.blocks.length + 1 > 2048) {
+      rich = false;
+      continue;
+    }
+    blocks.push({ kind: "heading", level: 2, runs: [{ text: name }] }, ...body.blocks);
+    runs++;
+    for (const block of body.blocks) {
+      runs += block.runs?.length ?? 0;
+      for (const row of block.rows ?? []) for (const cell of row) runs += cell.runs.length;
+    }
+    if (runs > 16384) rich = false;
+  }
+  if (!parts.length) return denied();
+  return { text: parts.join("\n\n"), secret: "", ...(rich ? { blocks } : {}) };
+}
+
+export async function inspectPack(gm, request, opened, rich = true, active = () => true) {
+  const target = request.op === "read" ? parse(request.uuid) : undefined;
+  const id = request.op === "pack" ? request.pack : target?.pack;
+  if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
+  const user = game.user, world = game.world, pack = game.packs?.get(id);
+  const role = user.role;
+  const info = describe(pack, gm);
+  if (!info || info.id !== id || (target && target.type !== pack.documentName)) return denied();
+  const valid = () => {
+    if (!active() || game.user !== user || game.world !== world || user.role !== role || !current(gm)) return false;
+    const fresh = describe(pack, gm);
+    return fresh?.id === id && fresh.kind === info.kind && fresh.name === info.name;
+  };
+
+  const fields = ["name", "ownership", "_stats.modifiedTime"];
+  if (info.kind === "item") fields.push("system.identified", "system.identification.status");
+  await pack.getIndex({ fields });
+  if (!valid()) return denied();
+
+  if (!target) {
+    const { input, versions, docs, truncated } = project(pack, info, gm);
+    const revision = await digest(input);
+    if (!valid()) return denied();
+    const unchanged = revision === request.revision;
+    if (!unchanged) {
+      for (let i = 0; i < docs.length; i += 128) {
+        const hashes = await Promise.all(versions.slice(i, i + 128).map(digest));
+        if (!valid()) return denied();
+        hashes.forEach((hash, j) => { docs[i + j].revision = hash; });
+      }
+    }
+    // An async digest can cross an ownership or identification change.
+    if (project(pack, info, gm).input !== input) return denied();
+    return { op: "pack", pack: id, revision, unchanged, docs: unchanged ? [] : docs, truncated };
+  }
+
+  const entry = pack.index.get(target.id);
+  const row = entryRow(pack, info, entry, gm);
+  if (row?.uuid !== request.uuid) return denied();
+  const input = version(row, entry);
+  const [doc, revision] = await Promise.all([pack.getDocument(target.id), digest(input)]);
+  const { OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  if (!valid() || !doc || doc.uuid !== row.uuid || doc.id !== target.id || doc.documentName !== target.type ||
+      doc.pack !== id || !doc.inCompendium || !granted(doc, gm, row.access === "owner" ? OWNER : OBSERVER) ||
+      title(doc.name) !== row.name ||
+      (row.kind === "item" && !publicItem(doc))) return denied();
+  const fresh = pack.index.get(target.id), checked = entryRow(pack, info, fresh, gm);
+  if (!checked || version(checked, fresh) !== input || (Number.isFinite(fresh._stats?.modifiedTime) &&
+      fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();
+  row.revision = revision;
+  const view = journalView(gm);
+  const resolve = uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
+  let body;
+  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve);
+  else if (row.kind === "actor") body = inventory(doc, gm);
+  else {
+    body = itemBody(doc, resolve);
+    if (!rich) body = { text: body.text, secret: "" };
+  }
+  if (body.op === "error") return body;
+  return { op: "read", doc: { ...row, ...body } };
+}
