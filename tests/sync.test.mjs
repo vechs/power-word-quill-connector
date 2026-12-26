@@ -85,7 +85,10 @@ test("a burst of item edits performs one scoped lookup and sends only the final 
   assert.deepEqual(sent, [ready]);
   const delta = await run(sync(1));
   const row = initial.docs.find(row => row.uuid === key.uuid);
-  assert.deepEqual(delta, { op: "delta", base: 1, seq: 2, upsert: [{ ...row, name: key.name }], remove: [] });
+  const revision = delta.upsert[0].revision;
+  assert.match(revision, /^[a-f0-9]{64}$/);
+  assert.notEqual(revision, row.revision);
+  assert.deepEqual(delta, { op: "delta", base: 1, seq: 2, upsert: [{ ...row, name: key.name, revision }], remove: [] });
   assert.equal(lookup.mock.callCount(), 1);
   assert.equal(permitted.mock.callCount(), 1);
   assert.deepEqual(await run(sync(2)), { op: "delta", base: 2, seq: 3, upsert: [], remove: [] });
@@ -116,7 +119,11 @@ test("changes reproject carriers and journal siblings but omit unchanged and hid
   hooks.updateJournalEntryPage(hidden, { name: "Hidden" });
   hooks.deleteItem(documentOf("Item.unknown", "Hidden", 0));
   const edited = await update(1);
-  assert.deepEqual(edited.upsert.map(row => row.uuid), [page.uuid, compass.uuid]);
+  assert.deepEqual(edited.upsert.map(row => row.uuid), [page.uuid, actor.uuid, compass.uuid]);
+  const summary = (await run(read(actor))).doc;
+  assert.equal(summary.text, "Silver compass\nCharm");
+  assert.equal(summary.revision, rows.get(actor.uuid).revision);
+  assert.notEqual(summary.revision, initial.docs.find(row => row.uuid === actor.uuid).revision);
   tick();
   assert.deepEqual(sent, []);
   actor.name = "Guide";
@@ -165,11 +172,31 @@ test("pin and permission changes take precedence over queued edits, even during 
   journal.visible = true;
   hooks.createJournalEntryPage(page);
   assert.deepEqual(sent.pop(), full);
-  assert.equal((await run(sync(restored.seq))).op, "list");
+  const before = await run(sync(restored.seq));
+  assert.equal(before.op, "list");
   scene.notes[0].object.isVisible = false;
   hooks.sightRefresh();
   tick();
-  assert.deepEqual(sent, [full]);
+  assert.deepEqual(sent, [ready]);
+  const after = await run(sync(before.seq));
+  assert.equal(after.op, "delta");
+  assert.deepEqual(after.upsert.map(row => row.uuid), [scene.uuid]);
+  assert.deepEqual(after.upsert[0].links, []);
+  assert.deepEqual((await run(read(scene))).doc.pins, []);
+});
+
+test("switching the visible canvas refreshes only affected scenes, with no full eviction", async t => {
+  const { run, scene, page, hooks, sent, tick } = await reader(t);
+  const other = documentOf("Scene.port", "Port", 2, { dimensions: scene.dimensions, notes: scene.notes });
+  game.scenes.push(other);
+  const initial = await run(list);
+  canvas.scene = other;
+  hooks.canvasReady();
+  tick();
+  assert.deepEqual(sent, [ready]);
+  const delta = await run(sync(initial.seq));
+  assert.equal(delta.op, "delta");
+  assert.deepEqual(delta.upsert.map(({ uuid, links }) => [uuid, links]), [[scene.uuid, []], [other.uuid, [page.uuid]]]);
 });
 
 test("stale requests keep the queue, confirmed access loss denies reads, and invalid bases relist", async t => {

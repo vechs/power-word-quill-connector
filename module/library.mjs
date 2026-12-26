@@ -155,7 +155,9 @@ export function journalBody(content, gm, rich = false, resolve = () => undefined
     for (const match of text.matchAll(tokens)) {
       append(text.slice(offset, match.index), ctx.style);
       offset = match.index + match[0].length;
-      if (match[1] !== "UUID" || ctx.secret || ctx.style.uuid || ctx.style.href || ctx.style.link) continue;
+      // A snapshot has no resolver. A reference must not persist a target's
+      // name after its own access is revoked independently of this page.
+      if (!resolve || match[1] !== "UUID" || ctx.secret || ctx.style.uuid || ctx.style.href || ctx.style.link) continue;
       const dest = documentLink(match[2], resolve);
       if (!dest) continue;
       const { name, ...link } = dest;
@@ -186,14 +188,14 @@ export function journalBody(content, gm, rich = false, resolve = () => undefined
     if (tag === "A") {
       const id = node.getAttribute("data-uuid"), pack = node.getAttribute("data-pack");
       if (id || pack) {
-        const dest = !next.secret && (id ? documentLink(id, resolve) : { link: true });
+        const dest = resolve && !next.secret && (id ? documentLink(id, resolve) : { link: true });
         if (!dest) return;
         if (dest.uuid) next.style.uuid = dest.uuid;
         else next.style.link = true;
       } else {
         const href = webLink(node.getAttribute("href"));
         if (!href) return;
-        next.style.href = href;
+        if (resolve) next.style.href = href;
       }
     } else if (/^H[1-6]$/.test(tag)) next.block = { kind: "heading", level: Number(tag[1]) };
     else if (tag === "BLOCKQUOTE") next.block = { kind: "quote" };
@@ -310,10 +312,10 @@ function managedAudience(page, players, eligible = handouts(page.parent)) {
   return all ? ["*"] : ids;
 }
 
-function version(doc, managed) {
-  // Never hash secret content into a player's revision.
+function managedVersion(doc) {
+  // Only the publishing GM sees this content-bound edit token.
   return JSON.stringify([doc.uuid, doc._stats?.modifiedTime, doc.parent?._stats?.modifiedTime,
-    managed ? [doc.name, doc.text.content, doc.ownership, doc.parent.ownership] : null]);
+    [doc.name, doc.text.content, doc.ownership, doc.parent.ownership]]);
 }
 
 function mapPins(scene, allowed, gm) {
@@ -406,8 +408,8 @@ function itemBody(item, resolve) {
   return body;
 }
 
-async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [rootOf(uuid)] }) {
-  const players = gm ? recipients().slice(0, 256) : [];
+async function inspect(gm, revision, { uuid, rich, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
+  const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
   // Look up the current objects in Foundry, including after deletes. Never
@@ -420,6 +422,14 @@ async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [root
       const doc = find(collection, id);
       if (doc?.uuid === root) yield doc;
     }
+  }
+  // A single sync pass may request hundreds of siblings. Use Foundry's
+  // keyed collections instead of scanning the whole book or inventory
+  // for each page. Still check the current parent and child on each read.
+  function* children(parent, collection) {
+    if (!uuid || uuid === parent.uuid) return yield* collection;
+    const child = find(collection, uuid.split(".")[3]);
+    if (child?.uuid === uuid) yield child;
   }
   const view = journalView(gm);
   const targets = new Map();
@@ -460,8 +470,7 @@ async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [root
   }
   for (const entry of selected("JournalEntry", game.journal)) {
     if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
-    for (const page of entry.pages) {
-      if (uuid && uuid !== page.uuid) continue;
+    for (const page of children(entry, entry.pages)) {
       const subtype = view(page);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));
@@ -471,8 +480,7 @@ async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [root
   for (const actor of selected("Actor", game.actors)) {
     const owner = add(actor, "actor");
     if (!owner) continue;
-    for (const item of actor.items) {
-      if (uuid && uuid !== actor.uuid && uuid !== item.uuid) continue;
+    for (const item of children(actor, actor.items)) {
       const child = add(item, "item", owner.row.name);
       if (child) {
         link(child, actor.uuid);
@@ -487,21 +495,29 @@ async function inspect(gm, revision, { uuid, rich, opened, roots = uuid && [root
     record.pins = mapPins(scene, roots ? resolve : id => rows.has(id), gm);
     for (const id of new Set(record.pins.map(pin => pin.uuid))) link(record, id);
   }
+  // Actor summaries are derived from permitted inventory. A rename can
+  // change the text even when both the actor clock and links stay the same.
+  const rowRevision = (doc, row) => revision(doc, row, row.kind === "actor"
+    ? row.links.map(id => rows.get(id).row.name) : undefined);
   if (uuid) {
     const record = rows.get(uuid);
     if (!record) return fail("denied");
     const { row, doc, pins } = record;
     let body;
-    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !row.subtype, rich, resolve);
-    else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, resolve);
+    const links = snapshot ? null : resolve;
+    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links);
+    else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
     else body = { text: row.links.map(id => pins ? resolve(id).name : rows.get(id).row.name).join("\n"), secret: "" };
-    row.revision = await revision(doc, row.managed);
+    row.revision = await rowRevision(doc, row);
+    // A permission change can land while WebCrypto completes. Recheck the
+    // entire access path before handing a persistent copy to the relay.
+    if (snapshot && !resolveLink(uuid, gm, journalView(gm))) return fail("denied");
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
   const docs = Array.from(rows.values());
   for (let offset = 0; offset < docs.length; offset += 128) {
     await Promise.all(docs.slice(offset, offset + 128).map(async ({ row, doc }) => {
-      row.revision = await revision(doc, row.managed);
+      row.revision = await rowRevision(doc, row);
     }));
   }
   return { op: "list", world: game.world.id, user: game.user.id, name: label(game.user.name, 100) || game.user.id,
@@ -569,7 +585,7 @@ async function publish(request, active, signal) {
     const page = target(uuid, players);
     if (!page) return fail("denied");
     previous = page.name;
-    snapshot = version(page, true);
+    snapshot = managedVersion(page);
     if (await digest(snapshot) !== revision) return fail("conflict");
   }
   if (!active() || !fullGM()) return fail("denied");
@@ -587,7 +603,7 @@ async function publish(request, active, signal) {
   if (uuid) {
     // No awaits between the final permission / revision check and dispatch.
     const page = target(uuid, recipients());
-    if (!page || version(page, true) !== snapshot) return fail("conflict");
+    if (!page || managedVersion(page) !== snapshot) return fail("conflict");
     // Foundry merges ownership maps. Explicitly delete previous grants.
     for (const id of Object.keys(page.ownership)) {
       if (!Object.hasOwn(ownership, id)) ownership["-=" + id] = null;
@@ -605,7 +621,7 @@ async function publish(request, active, signal) {
     }
   }
   if (!result?.uuid || !fullGM() || signal.aborted) return fail("unavailable");
-  return { op: "published", uuid: result.uuid, revision: await digest(version(result, true)) };
+  return { op: "published", uuid: result.uuid, revision: await digest(managedVersion(result)) };
 }
 
 // Only retain list metadata actually delivered to this reader. Group by
@@ -702,6 +718,7 @@ export class Library {
     this.current = this.session = undefined;
     this.stopObserving?.();
     this.stopObserving = this.revisions = this.lastVisibility = undefined;
+    this.snapshotIndexes = undefined;
     this.snapshot = this.dirty = this.opened = this.seq = undefined;
     this.incremental = this.fullPending = false;
     this.pendingVisibility = false;
@@ -710,15 +727,15 @@ export class Library {
   }
 
   visibility() {
-    if (this.gm) return "";
+    if (this.gm) return;
     const scene = globalThis.canvas?.scene;
-    const visible = [scene?.uuid];
+    const visible = [];
     for (const n of scene?.notes ?? []) {
       if (n.hidden || !n.entryId || !n.pageId) continue;
       const pin = n.object;
-      if (pin?.isVisible === true && !pin.isFilteredOut) visible.push(n.uuid);
+      if (pin?.isVisible === true && !pin.isFilteredOut) visible.push(n.uuid ?? n.entryId + "." + n.pageId);
     }
-    return visible.join(",");
+    return { scene: scene?.uuid, pins: visible.join(",") };
   }
 
   checkVisibility() {
@@ -732,10 +749,15 @@ export class Library {
   flushVisibility() {
     if (!this.pendingVisibility) return;
     this.pendingVisibility = false;
-    const state = this.visibility();
-    if (state === this.lastVisibility) return;
+    const state = this.visibility(), previous = this.lastVisibility;
+    if (state.scene === previous.scene && state.pins === previous.pins) return;
     this.lastVisibility = state;
-    this.invalidate();
+    // A visibility refresh only changes the pins on the previous and
+    // current canvas. Avoid evicting unrelated offline documents each
+    // time the party moves. Permission changes still invalidate globally.
+    if (!this.snapshot || (!previous.scene && !state.scene)) return this.invalidate();
+    if (previous.scene) this.changed(previous.scene);
+    if (state.scene && state.scene !== previous.scene) this.changed(state.scene);
   }
 
   changed(uuid, structural = false) {
@@ -755,6 +777,7 @@ export class Library {
     if (this.incremental) {
       this.snapshot = undefined;
       this.opened = new Set();
+      this.snapshotIndexes = undefined;
       this.dirty.clear();
       this.sentEpoch = this.epoch;
       if (!this.fullPending) this.send({ invalidate: true });
@@ -780,9 +803,10 @@ export class Library {
 
   // Rebuild access and metadata on every request. Reuse only hashes of the
   // exact non-content revision input. Never cache handout text or ownership.
-  async revision(doc, managed) {
-    const input = version(doc, managed);
-    if (managed) return digest(input);
+  async revision(doc, row, inventory) {
+    if (row.managed) return digest(managedVersion(doc));
+    const input = JSON.stringify([row.uuid, row.name, row.parent, row.subtype,
+      inventory ?? doc._stats?.modifiedTime]);
     const revisions = this.revisions;
     const cached = revisions.get(doc);
     if (cached?.input === input) return cached.hash;
@@ -795,7 +819,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync }) {
+  async handle({ session, request, close, rich, sync, snapshot }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -814,15 +838,15 @@ export class Library {
     this.incremental = sync === 1;
     if (this.incremental) this.opened ??= new Set();
     else {
-      this.snapshot = this.opened = undefined;
+      this.snapshot = this.opened = this.snapshotIndexes = undefined;
       this.dirty.clear();
     }
     this.current = new AbortController();
     const signal = this.current.signal, epoch = this.epoch;
     const active = () => !signal.aborted && this.valid();
-    const revision = (doc, managed) => {
+    const revision = (doc, row, inventory) => {
       if (signal.aborted || this.epoch !== epoch) throw Error();
-      return this.revision(doc, managed);
+      return this.revision(doc, row, inventory);
     };
     const syncing = this.incremental && request.op === "sync";
     const reading = request.op === "read" && UUID.test(request.uuid);
@@ -830,10 +854,13 @@ export class Library {
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
     let response, delta;
     try {
-      if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
+      if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
+          (!reading && !pack) || request.uuid?.startsWith("Scene."))) response = fail("denied");
+      else if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
-        response = await inspectPack(this.gm, request, this.opened, rich === 1, active);
+        response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
+          snapshot ? (this.snapshotIndexes ??= new WeakMap()) : undefined);
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
@@ -845,7 +872,7 @@ export class Library {
           delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
         }
         response = delta?.response ?? await inspect(this.gm, revision,
-          { uuid: reading ? request.uuid : undefined, rich: rich === 1, opened: this.opened });
+          { uuid: reading ? request.uuid : undefined, rich: rich === 1, opened: this.opened, snapshot });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;
@@ -866,6 +893,11 @@ export class Library {
         (reading && !resolveLink(request.uuid, this.gm, journalView(this.gm)));
       response = fail(this.incremental && !denied ? "stale" : "denied");
     }
+    if (snapshot && response.op === "read") {
+      // Send no secret text, grant details, write controls or navigation
+      // targets on the wire, even for the active GM's own offline copy.
+      Object.assign(response.doc, { secret: "", managed: false, audience: [], access: "observer", links: [] });
+    }
     let encoded = JSON.stringify(response);
     if (encoder.encode(encoded).length > SIZE) {
       if (response.doc?.blocks) {
@@ -877,11 +909,12 @@ export class Library {
         encoded = JSON.stringify(response);
       }
     }
-    if (response.op === "pack") this.opened = new Set([response.pack]);
+    if (response.op === "pack" && !snapshot) this.opened = new Set([response.pack]);
     if (this.incremental && (response.op === "list" || response.op === "delta")) {
       if (response.op === "delta") delta.commit();
       else {
         this.opened.clear();
+        this.snapshotIndexes = undefined;
         this.snapshot = response.truncated ? undefined : indexRows(response.docs);
       }
       this.seq = response.seq;

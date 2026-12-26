@@ -169,7 +169,7 @@ function journal(doc, gm, rich, view, resolve) {
   return { text: parts.join("\n\n"), secret: "", ...(rich ? { blocks } : {}) };
 }
 
-export async function inspectPack(gm, request, opened, rich = true, active = () => true) {
+export async function inspectPack(gm, request, opened, rich = true, active = () => true, snapshotIndexes) {
   const target = request.op === "read" ? parse(request.uuid) : undefined;
   const id = request.op === "pack" ? request.pack : target?.pack;
   if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
@@ -185,8 +185,13 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
 
   const fields = ["name", "ownership", "_stats.modifiedTime"];
   if (info.kind === "item") fields.push("system.identified", "system.identification.status");
-  await pack.getIndex({ fields });
-  if (!valid()) return denied();
+  // A background index request has already populated these fields for
+  // the following reads. Reuse Foundry's current index object, never a
+  // cached access decision. Replacements and invalidations re-fetch it.
+  if (!target || !pack.index || snapshotIndexes?.get(pack) !== pack.index) {
+    await pack.getIndex({ fields });
+    if (!valid()) return denied();
+  }
 
   if (!target) {
     const { input, versions, docs, truncated } = project(pack, info, gm);
@@ -202,6 +207,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
     }
     // An async digest can cross an ownership or identification change.
     if (project(pack, info, gm).input !== input) return denied();
+    snapshotIndexes?.set(pack, pack.index);
     return { op: "pack", pack: id, revision, unchanged, docs: unchanged ? [] : docs, truncated };
   }
 
@@ -220,7 +226,8 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
       fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();
   row.revision = revision;
   const view = journalView(gm);
-  const resolve = uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
+  const resolve = snapshotIndexes ? null :
+    uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
   let body;
   if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve);
   else if (row.kind === "actor") body = inventory(doc, gm);

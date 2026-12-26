@@ -9,6 +9,61 @@ test("inert journal extraction drops unsupported wrappers, hidden text and inlin
   assert.deepEqual(journalBody("body", true), { text: "Public text", secret: "Private" });
 });
 
+test("GM snapshot responses omit hidden content, targets, permissions and controls before leaving Foundry", async () => {
+  const { page, run, scene, writes, openReview } = fixture(gm);
+  const snapshot = request => run(request, 1, { sync: 1, snapshot: 1 });
+  const read = { op: "read", uuid: page.uuid };
+  markup(element("P", [leaf("A map of @UUID[Item.key]"), element("A", [leaf("Compass")],
+    { "data-uuid": "Actor.sailor.Item.compass" }), element("A", [leaf("the bay")],
+    { href: "https://example.org/private" })]), element("SECTION", [leaf("Hidden")], { class: "secret" }));
+  const live = (await run(read, 1, { sync: 1 })).doc;
+  assert.equal(live.secret, "Hidden");
+  assert.match(live.text, /Copper key/);
+  const { doc } = await snapshot(read);
+  assert.equal(doc.revision, live.revision);
+  assert.equal(doc.text, "A map of the bay");
+  assert.equal(doc.secret, "");
+  assert.equal(doc.access, "observer");
+  assert.deepEqual(doc.links, []);
+  assert.doesNotMatch(JSON.stringify(doc), /Hidden|Copper|Compass|Item\.key|Actor\.sailor|https:|href/);
+  const { dialog, result } = await openReview(draft);
+  dialog.choose("publish");
+  const { uuid, revision } = await result;
+  const copy = (await snapshot({ op: "read", uuid })).doc;
+  assert.equal(copy.revision, revision);
+  assert.equal(copy.managed, false);
+  assert.deepEqual(copy.audience, []);
+  const denied = { op: "error", code: "denied" };
+  assert.deepEqual(await snapshot({ op: "read", uuid: scene.uuid }), denied);
+  assert.deepEqual(await snapshot(draft), denied);
+  assert.deepEqual(await run(read, 1, { snapshot: 1 }), denied);
+  assert.equal(writes.length, 1);
+});
+
+test("syncing a single child uses keyed lookups and rechecks the parent on every read", async () => {
+  const { page, game, run, journal } = fixture();
+  const actor = game.actors[0], item = actor.items[0];
+  const read = child => run({ op: "read", uuid: child.uuid }, 1, { sync: 1, snapshot: 1 });
+  for (const [parent, child, key] of [[journal, page, "pages"], [actor, item, "items"]]) {
+    let checks = 0;
+    parent[key] = {
+      get(id) { checks++; assert.equal(id, child.id); return child; },
+      [Symbol.iterator]() { assert.fail("Scanned all siblings"); }
+    };
+    for (let i = 0; i < 10; i++) {
+      const { doc } = await read(child);
+      assert.equal(doc.uuid, child.uuid);
+      assert.deepEqual(doc.links, []);
+    }
+    assert.equal(checks, 20); // before projection and again after the revision digest
+    const pending = read(child);
+    parent.visible = false;
+    assert.deepEqual(await pending, { op: "error", code: "denied" });
+    assert.deepEqual(await read(child), { op: "error", code: "denied" });
+    assert.equal(checks, 21);
+  }
+});
+
 test("opt-in formatted reads preserve inline styles, list depth, rules, headings and table structure", async () => {
   const { page, run } = fixture();
   markup(

@@ -279,9 +279,9 @@ function bridge() {
   const item = addDoc("key", "Copper key");
   const frames = [];
   socket.send = raw => frames.push(JSON.parse(raw));
-  async function send(request, sync = 1, session = "first") {
+  async function send(request, sync = 1, session = "first", snapshot) {
     frames.length = 0;
-    await library.handle({ session, request, sync, rich: 1 });
+    await library.handle({ session, request, sync, rich: 1, snapshot });
     const chunks = frames.filter(frame => typeof frame.chunk === "string");
     if (!chunks.length) return;
     assert.ok(chunks.every(frame => frame.session === session && frame.library === 2));
@@ -290,6 +290,37 @@ function bridge() {
   }
   return { item, list, page, pack, library, calls, send, frames };
 }
+
+test("background copies use one current pack index, preserve navigation and recheck each grant", async () => {
+  const { item, list, page, pack, library, calls, send } = bridge();
+  const background = request => send(request, 1, "first", 1);
+  const indexes = () => calls.filter(([, fields]) => Array.isArray(fields)).length;
+  markup(element("P", [leaf(`@UUID[${item.uuid}]{The key}`)]));
+  await send({ op: "list" });
+  const index = await background(list);
+  assert.deepEqual((await send(read(page))).doc.blocks[0].runs, [{ text: "The key", link: true }]);
+  item.system = { description: "Description", level: 5 };
+  markup(element("P", [leaf("Safe @UUID[Item.key]")]), element("SECTION", [leaf("Hidden")], { class: "secret" }));
+  for (let i = 0; i < 10; i++) {
+    const copy = (await background(read(item))).doc;
+    assert.equal(copy.revision, index.docs[0].revision);
+    assert.equal(copy.text, "Safe");
+    assert.deepEqual(copy.details, [{ label: "Level", value: "5" }]);
+    assert.doesNotMatch(JSON.stringify(copy.blocks), /Hidden|Copper key|uuid|href/);
+    assert.equal(copy.secret, "");
+  }
+  assert.equal(indexes(), 1);
+  pack.index.get(item.id).ownership = { default: 0 };
+  assert.deepEqual(await background(read(item)), denied);
+  assert.equal(calls.filter(([, id]) => id === item.id).length, 10);
+  pack.index.get(item.id).ownership.default = 2;
+  pack.level = 1;
+  assert.deepEqual(await background(read(item)), denied);
+  pack.level = 2;
+  library.invalidate();
+  assert.equal((await background(read(item))).doc.text, "Safe");
+  assert.equal(indexes(), 2);
+});
 
 test("only a negotiated session browses packs, activates links and revalidates a cached index", async () => {
   const { item, list, page, pack, library, calls, send } = bridge();

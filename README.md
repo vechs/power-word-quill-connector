@@ -1,6 +1,6 @@
 # PW: Quill (Connector) for Foundry VTT 14
 
-**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. You can also opt into browsing permitted journals, actors, items and maps without recording. A paired GM can review handouts in Foundry before publishing them. The relay keeps no chat history. [Temporary offline copies](SNAPSHOTS.md) of selected world documents require explicit setup and a separate save for each document.
+**PW: Quill (Relay)** serves multiple worlds on one Foundry instance. The GM pairs each world once and players register themselves. Starting with module v0.2.3, returning users reconnect automatically in the same browser profile. Each player's Foundry browser sends events from **that player's view** while their desktop recorder is subscribed. You can also opt into browsing permitted journals, actors, items and maps without recording. A paired GM can review handouts in Foundry before publishing them. The relay keeps no chat history. With [temporary offline storage](SNAPSHOTS.md) enabled, each player can save individual documents or opt into automatic library sync.
 
 **Foundry VTT 14 manifest URL** — paste this into **Add-on Modules → Install Module**.
 
@@ -214,9 +214,9 @@ Actor and item summaries link readable inventory and carriers. Identified items 
 
 The library sends one initial directory and batches changes while connected. Ordinary edits update only affected rows. Changes to permissions, an uncertain dependency or a lost sequence trigger a fresh directory. Disconnecting stops the document listeners.
 
-In **Compendiums**, choose a visible journal, item or actor pack. The connector requests its index and only loads the selected document. PWQ can reuse a local index after the browser checks current access and confirms the same revision. Entries are read-only. Journal entries combine accessible pages, actor summaries list visible inventory and unidentified items stay hidden.
+In **Compendiums**, choose a visible journal, item or actor pack. Ordinary browsing loads the index and the selected document. PWQ can reuse a local index after the browser checks current access and confirms the same revision. Entries are read-only. Journal entries combine accessible pages, actor summaries list visible inventory and unidentified items stay hidden.
 
-For **Save offline**, the operator must explicitly [enable snapshot storage](SNAPSHOTS.md). Live access and offline reading are separate. A disconnected relay cannot observe permission changes until the next live check. Keep lifetimes short and revoke stored copies before withdrawing access.
+For **Save offline** or **Sync offline**, the operator must explicitly [enable snapshot storage](SNAPSHOTS.md). Automatic sync covers eligible world journals, actors and items. Include packs individually with **Sync this pack offline**. Live access and offline reading are separate. A disconnected relay cannot observe permission changes until the next live check. Keep lifetimes short and revoke stored copies before withdrawing access.
 
 Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
 
@@ -313,6 +313,9 @@ The desktop opens `wss://<relay>/v2/library` with `Authorization: Bearer <deskto
 | `sync` with `since` | Consecutive changes or a replacement list when the sequence no longer matches. |
 | `pack` with ID and optional revision | Visible metadata for one pack, or confirmation that a previously checked index is unchanged. |
 | `snapshot` with a world document UUID | A fresh read, a filtered copy on an opted-in relay and an expiry timestamp. |
+| `autosync` with up to 32 visible pack IDs | When a sequenced live list advertises `autoSync: true`, return a `plan` with cached revisions, expiry times, reserved slots and limits. Drop deselected pack copies. |
+| `pack` with ID and `snapshot: true` | Check one selected pack and return its index and cached revisions for background copying. |
+| `snapshot` with UUID and revision | Require matching directory metadata and a fresh authorised read before saving a world or selected pack document. |
 
 The desktop requests `X-PWQ-Library: sync1` for these extensions. The relay adds `sync: 1` to browser requests. A list containing `seq` and `packs` indicates support for incremental updates and pack reads. Unnegotiated connections retain the older full list behaviour. The separate offline connection adds `X-PWQ-Offline: 1` and allows only `list`, `read` and `clear`.
 

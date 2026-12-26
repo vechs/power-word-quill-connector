@@ -403,6 +403,12 @@ def valid_document(doc, gm, detail=False, *, sync=False, pack=None):
                             (not doc["secret"] or (gm and doc["kind"] == "journal")))))
 
 
+def valid_offline(doc, detail):
+    match = PACK_UUID.fullmatch(doc["uuid"])
+    return ((match or snapshot_uuid(doc["uuid"])) and
+            valid_document(doc, False, detail, pack=match[1] if match else None))
+
+
 def valid_delta(data, request, gm):
     if (set(data) != {"op", "base", "seq", "remove", "upsert"} or
             not sequence(data["base"]) or not sequence(data["seq"]) or
@@ -488,6 +494,16 @@ class Library:
         self.invalidated = False
         self.delta = False
         self.parts = []
+        self.clear_plan()
+
+    def clear_plan(self):
+        self.seq = None
+        self.dirty = False
+        self.revisions = {}
+        self.packs = {}
+        self.selected = None
+        self.active_pack = None
+        self.pack_revisions = {}
 
     def matches_gm(self, secret):
         return self.gm and self.grant.matches(secret)
@@ -500,6 +516,7 @@ class Library:
             self.timer.cancel()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
+        self.clear_plan()
         self.invalidated = False
         return ws
 
@@ -512,28 +529,134 @@ class Library:
         except (ConnectionError, asyncio.TimeoutError):
             await reader.close(code=1011)
 
+    def snapshot_request(self, request):
+        """Consume a local command or return a fresh browser request. No desktop bodies."""
+        invalid = {"op": "error", "code": "invalid"}
+        denied = {"op": "error", "code": "denied"}
+        stale = {"op": "error", "code": "stale"}
+        if not self.sync or not self.snapshots:
+            return invalid
+        if not self.current():
+            return denied
+        uuid = request.get("uuid")
+        if request["op"] == "snapshot":
+            if set(request) == {"op", "uuid"}:
+                # Keep the single-document, explicit world save on older clients.
+                return {"op": "read", "uuid": uuid} if snapshot_uuid(uuid) else invalid
+            if (set(request) != {"op", "uuid", "revision"} or
+                    not (snapshot_uuid(uuid) or pack_uuid(uuid)) or
+                    type(request["revision"]) is not str or not HEX.fullmatch(request["revision"])):
+                return invalid
+        if self.seq is None or self.dirty:
+            return stale
+        if request["op"] == "autosync":
+            packs = request.get("packs")
+            if (set(request) != {"op", "packs"} or type(packs) is not list or len(packs) > 32 or
+                    not all(type(p) is str and PACK_ID.fullmatch(p) for p in packs) or
+                    len(set(packs)) != len(packs)):
+                return invalid
+            if not set(packs) <= self.packs.keys():
+                return denied
+            self.selected = set(packs)
+            self.active_pack = None
+            self.pack_revisions.clear()
+            return self.snapshots.plan(self.grant, self.selected)
+        if self.selected is None:
+            return denied
+        if request["op"] == "pack":
+            if (set(request) != {"op", "pack", "snapshot"} or request["snapshot"] is not True or
+                    type(request.get("pack")) is not str):
+                return invalid
+            if request["pack"] not in self.selected:
+                return denied
+            # Only one automated pack index is retained. Interactive pack
+            # navigation does not displace the current background selection.
+            self.active_pack = None
+            self.pack_revisions.clear()
+            return {"op": "pack", "pack": request["pack"]}
+        known = self.pack_revisions if pack_uuid(uuid) else self.revisions
+        if known.get(uuid) != request["revision"]:
+            return stale
+        return {"op": "read", "uuid": uuid}
+
     def snapshot_response(self, data):
         store = self.snapshots
-        if data["op"] == "list":
+        pending = self.pending
+        snapshot = pending.get("snapshot")
+        if snapshot:
+            if not self.current():
+                return {"op": "error", "code": "denied"}
+            if self.invalidated:
+                # A concurrent incremental edit needs a new sync plan. A
+                # denial instead discards the desktop's authorised directory.
+                retry = self.dirty and self.delta and "revision" in pending
+                return {"op": "error", "code": "stale" if retry else "denied"}
+        if data["op"] == "list" and not self.invalidated:
             store.abandon_delta(self.grant)
-            store.reconcile(self.grant, data["docs"], not data["truncated"])
+            self.clear_plan()
+            self.seq = data.get("seq")
+            self.revisions = {row["uuid"]: row["revision"] for row in data["docs"]}
+            self.packs = {p["id"]: p["kind"] for p in data.get("packs", ())}
+            store.reconcile(self.grant, self.revisions, packs=self.packs)
             if self.sync:
                 data["snapshots"] = True
+                if self.seq is not None:
+                    data["autoSync"] = True
         elif data["op"] == "delta" and not self.invalidated:
+            if self.seq is not None:
+                if self.seq != data["base"]:
+                    self.clear_plan()
+                    store.revoke(self.world, self.user)
+                    return {"op": "error", "code": "stale"}
+                for key in data["remove"]:
+                    self.revisions.pop(key, None)
+                self.revisions.update((row["uuid"], row["revision"]) for row in data["upsert"])
+                if len(self.revisions) > 10000:
+                    raise ValueError()
+                self.seq = data["seq"]
+                self.dirty = False
             store.complete_delta(self.grant, data)
+        elif data["op"] == "pack" and not data["unchanged"] and not self.invalidated:
+            pack = data["pack"]
+            revisions = {row["uuid"]: row["revision"] for row in data["docs"]}
+            if pack in self.packs and any(row["kind"] != self.packs[pack] for row in data["docs"]):
+                raise ValueError()
+            store.reconcile(self.grant, revisions, pack=pack)
+            if snapshot:
+                self.active_pack = pack
+            if self.active_pack == pack:
+                self.pack_revisions = revisions
+            if snapshot:
+                # Stay within the 4 MiB frame even with a full cache inventory.
+                data["docs"] = [{key: row[key] for key in ("uuid", "kind", "revision")}
+                                for row in data["docs"]]
+                data.update(store.inventory(self.grant, pack))
         elif data["op"] == "read":
             doc = data["doc"]
-            store.reconcile(self.grant, [doc], False)
-            if self.pending.get("snapshot"):
-                if self.invalidated or not self.current():
-                    return {"op": "error", "code": "denied"}
-                expires = store.save(self.grant, doc)
+            store.reconcile(self.grant, {doc["uuid"]: doc["revision"]})
+            known = self.pack_revisions if pack_uuid(doc["uuid"]) else self.revisions
+            if known.get(doc["uuid"]) != doc["revision"]:
+                known.pop(doc["uuid"], None)
+            if snapshot:
+                if "revision" in pending and pending["revision"] != doc["revision"]:
+                    return {"op": "error", "code": "stale"}
+                pack = PACK_UUID.fullmatch(doc["uuid"])
+                expires = store.save(self.grant, doc, pack=pack[1] if pack else None)
                 if expires is None:
                     return {"op": "error", "code": "busy"}
                 return {"op": "saved", "uuid": doc["uuid"], "expires": expires}
-        elif (data.get("code") == "denied" and self.pending["op"] == "read" and
-              snapshot_uuid(self.pending["uuid"])):
-            store.revoke(self.world, self.user)
+        elif data.get("code") == "denied":
+            if pending["op"] == "pack":
+                if self.active_pack == pending["pack"]:
+                    self.pack_revisions.clear()
+                store.reconcile(self.grant, {}, pack=pending["pack"])
+            elif pending["op"] == "read":
+                if pack_uuid(pending["uuid"]):
+                    self.pack_revisions.pop(pending["uuid"], None)
+                    store.reconcile(self.grant, {pending["uuid"]: None})
+                elif snapshot_uuid(pending["uuid"]):
+                    self.clear_plan()
+                    store.revoke(self.world, self.user)
         return data
 
     async def receive(self, packet):
@@ -543,8 +666,10 @@ class Library:
             delta = self.sync and packet.get("delta") is True
             if self.snapshots:
                 if delta:
+                    self.dirty = True
                     self.snapshots.suspend(self.grant)
                 else:
+                    self.clear_plan()
                     self.snapshots.revoke(self.world, self.user)
             if self.pending:
                 self.delta = delta and (not self.invalidated or self.delta)
@@ -587,11 +712,15 @@ class Library:
                         frame.type != aiohttp.WSMsgType.TEXT):
                     break
                 request = frame.json()
-                snapshot = (self.sync and self.snapshots and type(request) is dict and
-                            set(request) == {"op", "uuid"} and request["op"] == "snapshot" and
-                            snapshot_uuid(request["uuid"]))
+                snapshot = type(request) is dict and (
+                    request.get("op") in ("autosync", "snapshot") or
+                    request.get("op") == "pack" and "snapshot" in request)
                 if snapshot:
-                    request = {"op": "read", "uuid": request["uuid"]}
+                    original = request
+                    request = self.snapshot_request(original)
+                    if request["op"] in ("plan", "error"):
+                        await self.forward(request)
+                        continue
                 if not valid_request(request, self.sync):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
@@ -603,9 +732,13 @@ class Library:
                     self.pending = request.copy()
                 if snapshot:
                     self.pending["snapshot"] = True
+                    if "revision" in original:
+                        self.pending["revision"] = original["revision"]
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
                 envelope = {"library": 2, "session": self.session, "request": request}
+                if snapshot:
+                    envelope["snapshot"] = 1
                 if self.sync:
                     envelope["sync"] = 1
                 if request["op"] == "read":
@@ -962,16 +1095,18 @@ class Relay:
                     del self.offline[grant]
                     # A live read already in flight must not restore a just-cleared copy.
                     live = self.registrations(secret).get(grant)
-                    if live and live.pending and live.pending.get("snapshot"):
-                        live.invalidated = True
+                    if live:
+                        live.clear_plan()
+                        if live.pending and live.pending.get("snapshot"):
+                            live.invalidated = True
                     store.revoke(grant.world, grant.user)
                     await asyncio.wait_for(ws.send_json({"op": "cleared"}), 5)
                     break
                 listing = request == {"op": "list"}
-                if listing or (valid_request(request) and request["op"] == "read" and
-                               snapshot_uuid(request["uuid"])):
+                if listing or (valid_request(request, sync=True) and request["op"] == "read" and
+                               (snapshot_uuid(request["uuid"]) or pack_uuid(request["uuid"]))):
                     docs = store.load(grant, request.get("uuid"))
-                    if docs is None or not all(valid_document(doc, False, not listing) for doc in docs):
+                    if docs is None or not all(valid_offline(doc, not listing) for doc in docs):
                         store.revoke(grant.world, grant.user)
                         break
                     if listing:

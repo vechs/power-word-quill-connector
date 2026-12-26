@@ -1,4 +1,4 @@
-"""Opt-in, short-lived copies of approved world documents. No Foundry filesystem access."""
+"""Opt-in, short-lived copies of approved library documents. No Foundry filesystem access."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,11 +25,16 @@ APPLICATION_ID = 0x50575101  # PWQ, schema 1
 class SnapshotConfig:
     path: str
     ttl_seconds: int = 86400
+    max_pages: int = MAX_PAGES
+    max_bytes: int = MAX_BYTES
 
     def __post_init__(self):
         if (type(self.path) is not str or not Path(self.path).is_absolute()
                 or type(self.ttl_seconds) is not int or not 1 <= self.ttl_seconds <= 604800):
             raise ValueError("Snapshots require an absolute path and a lifetime of 1 to 604800 seconds.")
+        if (type(self.max_pages) is not int or not 1 <= self.max_pages <= 1024 or
+                type(self.max_bytes) is not int or not 1 <= self.max_bytes <= 32 * 1024 * 1024):
+            raise ValueError("Use 1 to 1024 snapshot pages and 1 to 33554432 bytes per user.")
 
 
 class Grant(NamedTuple):
@@ -84,6 +89,7 @@ def private_database(path):
     try:
         if info.st_size and db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
             raise ValueError("Expected a PWQ snapshot file.")
+        db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA secure_delete = ON")
         db.execute("PRAGMA temp_store = MEMORY")
         db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
@@ -96,6 +102,15 @@ def private_database(path):
             db.execute("CREATE TABLE IF NOT EXISTS pending (world TEXT,user TEXT,PRIMARY KEY(world,user))")
             db.execute("DELETE FROM pages WHERE (world,user) IN (SELECT world,user FROM pending)")
             db.execute("DELETE FROM pending")
+            # A world listing only authorises the pack itself. Its individual
+            # entries stay unavailable until the fresh pack index arrives.
+            db.execute("""CREATE TABLE IF NOT EXISTS checking (
+                world TEXT, user TEXT, uuid TEXT, PRIMARY KEY(world,user,uuid),
+                FOREIGN KEY(world,user,uuid) REFERENCES pages ON DELETE CASCADE)""")
+            db.execute("DELETE FROM pages WHERE (world,user,uuid) IN (SELECT world,user,uuid FROM checking)")
+            db.execute("""CREATE TEMP VIEW available AS SELECT * FROM pages
+                WHERE NOT EXISTS (SELECT 1 FROM checking c WHERE c.world=pages.world
+                AND c.user=pages.user AND c.uuid=pages.uuid)""")
         return db
     except Exception:
         db.close()
@@ -108,11 +123,22 @@ class SnapshotStore:
     def __init__(self, cfg, changed=lambda *args: None):
         self.changed = changed
         self.ttl = cfg.snapshots.ttl_seconds
+        self.max_pages = cfg.snapshots.max_pages
+        self.max_bytes = cfg.snapshots.max_bytes
         self.keys = {w.world: hmac.digest(w.gm_secret.encode(),
                      canonical(["pwq-snapshot-v1", cfg.foundry_origin, w.world]), "sha256")
                      for w in cfg.worlds}
         self.db = private_database(Path(cfg.snapshots.path))
         self.purge()
+        # A reduced per-user quota must take effect before the first inventory.
+        with self.db:
+            self.db.execute("DELETE FROM pages WHERE length(body)>?", (self.max_bytes,))
+            self.db.execute("""DELETE FROM pages WHERE rowid IN (
+                SELECT id FROM (
+                    SELECT rowid AS id, row_number() OVER newest AS position,
+                           sum(length(body)) OVER newest AS used FROM pages
+                    WINDOW newest AS (PARTITION BY world,user ORDER BY saved DESC,rowid DESC)
+                ) WHERE position>? OR used>?)""", (self.max_pages, self.max_bytes))
         # Changing the issuer or world secret invalidates all its previous grants.
         for grant in self.grants():
             if grant.world not in self.keys or self.load(grant) is None:
@@ -139,7 +165,7 @@ class SnapshotStore:
         now = int(time.time())
         if self.db.execute("SELECT 1 FROM pending WHERE world=? AND user=?", grant[:2]).fetchone():
             return 0
-        end, start = self.db.execute("""SELECT min(expires), min(saved) FROM pages
+        end, start = self.db.execute("""SELECT min(expires), min(saved) FROM available
             WHERE world=? AND user=? AND gm=? AND verifier=? AND saved<=? AND saved>? AND expires>?""",
             (*grant, now, now - self.ttl, now)).fetchone()
         return min(end, start + self.ttl) if end is not None else 0
@@ -172,25 +198,65 @@ class SnapshotStore:
             self.db.execute("DELETE FROM pending WHERE world=? AND user=?", (world, user))
         self.changed(world, user)
 
-    def reconcile(self, grant, docs, complete):
-        revisions = {doc["uuid"]: doc["revision"] for doc in docs}
-        existing = self.db.execute("""SELECT uuid, revision FROM pages
-            WHERE world=? AND user=? AND gm=? AND verifier=?""", grant)
-        stale = [(*grant, uuid) for uuid, revision in existing
-                 if (complete or uuid in revisions) and revision != revisions.get(uuid)]
-        if stale:
+    def reconcile(self, grant, revisions, *, packs=None, pack=None):
+        """Check a world directory, one pack index, or only the named documents."""
+        stale, checking, checked = [], [], []
+        query = "SELECT uuid, revision FROM pages WHERE world=? AND user=? AND gm=? AND verifier=?"
+        # Most calls check one detail against a potentially large library.
+        if pack is None and packs is None and len(revisions) == 1:
+            existing = self.db.execute(query + " AND uuid=?", (*grant, next(iter(revisions))))
+        else:
+            existing = self.db.execute(query, grant)
+        for uuid, revision in existing:
+            if pack is not None:
+                if not uuid.startswith(f"Compendium.{pack}."):
+                    continue
+                checked.append((*grant[:2], uuid))
+            elif packs is not None and uuid.startswith("Compendium."):
+                if uuid.removeprefix("Compendium.").rsplit(".", 2)[0] in packs:
+                    checking.append((*grant[:2], uuid))
+                    continue
+            elif packs is None and uuid not in revisions:
+                continue
+            if revision != revisions.get(uuid):
+                stale.append((*grant, uuid))
+        if stale or checked or checking:
             with self.db:
                 self.db.executemany("""DELETE FROM pages
                     WHERE world=? AND user=? AND gm=? AND verifier=? AND uuid=?""", stale)
+                self.db.executemany("INSERT OR IGNORE INTO checking VALUES (?,?,?)", checking)
+                self.db.executemany("DELETE FROM checking WHERE world=? AND user=? AND uuid=?", checked)
             self.changed(grant.world, grant.user)
+
+    def inventory(self, grant, pack=None):
+        now = int(time.time())
+        rows = self.db.execute("""SELECT uuid,revision,min(expires,saved+?) FROM available
+            WHERE world=? AND user=? AND gm=? AND verifier=? AND saved<=? AND saved>? AND expires>?
+            ORDER BY uuid""", (self.ttl, *grant, now, now - self.ttl, now))
+        cached = [dict(uuid=uuid, revision=revision, expires=end) for uuid, revision, end in rows
+                  if pack is None or uuid.startswith(f"Compendium.{pack}.")]
+        reserved, = self.db.execute("SELECT count(*) FROM checking WHERE world=? AND user=?", grant[:2]).fetchone()
+        return dict(cached=cached, reserved=reserved)
+
+    def plan(self, grant, selected):
+        self.purge()
+        existing = self.db.execute("""SELECT uuid FROM pages WHERE world=? AND user=? AND gm=?
+                                   AND verifier=? AND uuid GLOB 'Compendium.*'""", grant)
+        dropped = {uuid: None for uuid, in existing
+                   if uuid.removeprefix("Compendium.").rsplit(".", 2)[0] not in selected}
+        if dropped:
+            self.reconcile(grant, dropped)
+        return dict(op="plan", limit=self.max_pages, ttl=self.ttl, **self.inventory(grant))
 
     def digest(self, grant, uuid, revision, saved, expires, body):
         header = canonical([grant, uuid, revision, saved, expires])
         return hmac.digest(self.keys[grant.world], header + body, "sha256")
 
-    def save(self, grant, doc):
-        if doc["kind"] not in ("journal", "item", "actor") or doc["uuid"].startswith("Compendium."):
-            raise ValueError("Only world pages, actors and items may be saved.")
+    def save(self, grant, doc, *, pack=None):
+        if (doc["kind"] not in ("journal", "item", "actor") or
+                (doc["uuid"].startswith("Compendium.") and
+                 (not pack or not doc["uuid"].startswith(f"Compendium.{pack}.")))):
+            raise ValueError("Only world documents and selected pack entries may be saved.")
         body = canonical(project(doc))
         if len(body) > MAX_DOCUMENT:
             return None
@@ -205,14 +271,14 @@ class SnapshotStore:
             count, size, total, used = self.db.execute("""SELECT
                 sum(world=? AND user=?), sum(CASE WHEN world=? AND user=? THEN length(body) ELSE 0 END),
                 count(*), sum(length(body)) FROM pages""", (*grant[:2], *grant[:2])).fetchone()
-            if count > MAX_PAGES or size > MAX_BYTES or total > TOTAL_PAGES or used > TOTAL_BYTES:
+            if count > self.max_pages or size > self.max_bytes or total > TOTAL_PAGES or used > TOTAL_BYTES:
                 self.db.rollback()
                 return None
         self.changed(grant.world, grant.user)
         return expires
 
     def load(self, grant, uuid=None):
-        query = """SELECT uuid, revision, saved, expires, body, digest FROM pages
+        query = """SELECT uuid, revision, saved, expires, body, digest FROM available
             WHERE world=? AND user=? AND gm=? AND verifier=?"""
         args = grant
         if uuid is not None:

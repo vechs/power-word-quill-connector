@@ -91,9 +91,9 @@ function fixture(user = player, worldId = "islands") {
   const sent = [];
   const socket = { readyState: 1, send(data) { sent.push(JSON.parse(data)); }, close() { this.readyState = 3; } };
   const library = new Library(socket, user.isGM, "hash");
-  async function run(request, rich = 1) {
+  async function run(request, rich = 1, envelope = {}) {
     sent.length = 0;
-    await library.handle({ session: "desktop", request, rich });
+    await library.handle({ session: "desktop", request, rich, ...envelope });
     return sent.length ? JSON.parse(sent.map(packet => packet.chunk).join("")) : undefined;
   }
   // Updates await a revision digest before opening the dialog. Subscribe before

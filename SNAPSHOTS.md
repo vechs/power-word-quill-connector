@@ -14,6 +14,8 @@ Leave the `snapshots` section out of `config.yaml` to disable storage. Before en
    snapshots:
      path: /snapshots/library.sqlite3
      ttl_seconds: 86400
+     max_pages: 128
+     max_bytes: 8388608
    ```
 
 4. Restart the native service or run one of these commands in `relay/`. Use the same pair of files for subsequent Compose operations. The extra mount is writable. The rest of the container filesystem stays read-only.
@@ -27,11 +29,20 @@ Run one relay process per database. Preserve the `X-PWQ-Library` and `X-PWQ-Offl
 
 ## Save and read
 
-Enable desktop library access for your own Foundry account. Open a live journal page, actor or item and choose **Save offline → Confirm**. The paired browser checks the document again for every save. Saving a new copy replaces the previous one and starts a new lifetime. Offline reads never extend it.
+Enable desktop library access for your own Foundry account. For a single world journal page, actor or item, open it and choose **Save offline → Confirm**. The original v0.2.6 supports manual saves only. Omit `max_pages` and `max_bytes` on that version.
 
-Disconnect the live library and choose **Open offline copies** with the same campaign token. Only the saved pages for that world and account appear. You cannot publish or follow links. The relay keeps visible text, inert formatting and public item details. It omits secret sections, audience controls, link targets, scenes, pins, packs and event history. No process reads Foundry's data directory.
+For automatic updates, use matching builds of the desktop, relay and connector with sync support.
 
-Each copy may occupy up to 512 KiB. A user in one world may save 128 copies totalling 8 MiB. The relay allows up to 4096 copies and 128 MiB of page data across worlds. Leave additional disk space for SQLite. At capacity, clear copies or wait for expiry.
+1. Choose **Foundry → Connect**. Verify the world, account and role, then choose **Sync offline → Confirm**. PWQ remembers this choice for the paired account and campaign on this device.
+2. Leave the paired browser and live desktop library connected. PWQ checks saved revisions and expiry times, then requests missing, changed or expiring documents one at a time. The browser rechecks access for each save. Interactive requests take priority.
+3. To include a pack, open it under **Compendiums** and choose **Sync this pack offline**. Select up to 32 packs. **Stop syncing this pack** removes its copies when the relay receives the next plan.
+4. Check the progress count. **Partial sync** can indicate a storage limit, truncated directory or failed read. Check permissions and quotas, then choose **Refresh**. New copies use available space in order of journal pages, actor summaries, world items, selected packs and embedded inventory. Existing copies retain their slots.
+
+Each save starts a new lifetime. Offline reads never extend it. **Stop sync** stops scheduling new saves on this device. To erase copies, stop syncing on all desktops for this account and follow the clearing instructions below.
+
+Disconnect the live library and choose **Open offline copies** with the same campaign token. Only the saved pages for that world and account appear. Saved pack documents appear under **Compendiums**. You cannot publish or follow links. The relay keeps visible text, inert formatting and public item details. It omits secret sections, audience controls, link targets, scenes, pins and event history. No process reads Foundry's data directory.
+
+Each copy may occupy up to 512 KiB. Each user in one world defaults to 128 copies totalling 8 MiB. Optionally set `max_pages` from 1 to 1024 and `max_bytes` from 1 to 33554432 (32 MiB). Lowering a limit can remove older copies on restart. The relay allows up to 4096 copies and 128 MiB of page data across worlds. Leave additional disk space for SQLite. At capacity, clear copies or wait for expiry.
 
 ## Expiry and revocation
 
