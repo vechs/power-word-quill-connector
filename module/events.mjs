@@ -128,6 +128,7 @@ function concealed(part) {
   const options = part?.options;
   return part?.hidden || part?.secret || part?.blind || part?.private ||
     options?.secret || options?.hidden || options?.blind || options?.private || options?.hideResults ||
+    options?.ghost || options?.isGhost || options?.appearance?.isGhost ||
     (options?.rollMode != null && !["publicroll", "public"].includes(options.rollMode));
 }
 
@@ -141,22 +142,40 @@ function rgb(value) {
   return Number.parseInt(hex.length === 3 ? [...hex].map(c => c + c).join("") : hex, 16);
 }
 
-function dieStyle(game, sender, roll) {
+// The referencing token supplies its own synthetic actor when unlinked.
+// Check the observing browser's current and persistent grants, independent
+// of whether the author has selected the actor. Never fetch or resolve a UUID.
+function actorAppearance(game, sender, actor) {
+  try {
+    const level = globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OBSERVER;
+    if (!Number.isInteger(level) || sender.isGM || actor?.type !== "character" ||
+        !actor.id || sender.character?.id !== actor.id || actor.visible !== true ||
+        actor.testUserPermission?.(game.user, level) !== true || !(actor.getUserLevel?.(game.user) >= level)) return;
+    return actor.getFlag?.("dice-so-nice", "appearance");
+  } catch {
+    return;
+  }
+}
+
+function dieStyle(game, sender, actor, roll) {
   try {
     if (!game.modules?.get("dice-so-nice")?.active || !game.dice3d) return;
     const appearance = sender.getFlag("dice-so-nice", "appearance");
-    const global = appearance?.global;
-    const die = appearance?.d20;
+    const overlay = actorAppearance(game, sender, actor);
+    // Mirror the module's per-scope overlay, then its d20-to-global fallback.
+    // Select four known scalars without merging user-provided objects.
+    const field = key => overlay?.d20?.[key] ?? appearance?.d20?.[key] ??
+      overlay?.global?.[key] ?? appearance?.global?.[key];
     const term = roll.dice[0].options;
     const override = roll.options?.appearance;
     const local = term?.appearance;
     const colorset = term?.colorset || override?.colorset || local?.colorset ||
-      die?.colorset || global?.colorset || "custom";
+      field("colorset") || "custom";
     let background, foreground, edge;
     if (colorset === "custom") {
-      background = die?.diceColor || global?.diceColor || sender.color?.toString();
-      foreground = die?.labelColor || global?.labelColor;
-      edge = die?.edgeColor || global?.edgeColor;
+      background = field("diceColor") || sender.color?.toString();
+      foreground = field("labelColor");
+      edge = field("edgeColor");
     } else {
       if (typeof colorset !== "string" || !/^[a-z0-9_-]{1,100}$/i.test(colorset) ||
           colorset === "random" || Object.hasOwn(Object.prototype, colorset)) return;
@@ -251,7 +270,7 @@ export function project(game, message, filters = {}, gmRecorder = false, styledR
       if (face !== undefined) {
         event.d20 = face;
         if (styledRolls) {
-          const style = dieStyle(game, sender, message.rolls[0]);
+          const style = dieStyle(game, sender, speaker.token && !event.token ? undefined : actor, message.rolls[0]);
           if (style) event.dieStyle = style;
         }
         const modifier = event.total - face;

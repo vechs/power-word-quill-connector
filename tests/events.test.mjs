@@ -134,6 +134,63 @@ test("only public kept d20s read the rolling player's negotiated Dice So Nice co
   assert.equal(reads, 3);
 });
 
+test("actor colour overlays require a visible assigned speaker and both grants, including unlinked tokens", () => {
+  const previous = globalThis.CONST;
+  globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { OBSERVER: 2 } };
+  try {
+    let reads = 0;
+    const author = { ...user, getFlag: () => ({
+      global: { diceColor: "#111", labelColor: "#777" }, d20: { edgeColor: "#89a" }
+    }) };
+    const base = { ...actor, visible: true, testUserPermission: () => true, getUserLevel: () => 2,
+      getFlag() { return { global: { diceColor: "#456" } }; } };
+    const synthetic = { ...base, getFlag(ns, key) {
+      assert.equal(ns, "dice-so-nice");
+      assert.equal(key, "appearance");
+      reads++;
+      return { global: { labelColor: "#def", edgeColor: "#f00" },
+        d20: { diceColor: "#123", texture: "PRIVATE" } };
+    } };
+    const speaker = { ...token, actor: synthetic };
+    const die = { faces: 20, results: [{ result: 17, active: true }] };
+    const check = { ...roll, author, rolls: [{ dice: [die], total: 25 }] };
+    const table = { ...game, actors: new Map([[base.id, base]]), dice3d: {},
+      scenes: new Map([["scene", { tokens: new Map([["token", speaker]]) }]]),
+      modules: new Map([["dice-so-nice", { active: true }]]) };
+    const styled = (msg = check) => project(table, msg, {}, false, true);
+    const fallback = { body: 0x111111, label: 0x777777, edge: 0x8899aa };
+    assert.equal(styled({ ...check, blind: true }), null);
+    assert.equal(project(table, check).dieStyle, undefined);
+    for (const options of [{ ghost: true }, { isGhost: true }, { appearance: { isGhost: true } }]) {
+      die.options = options;
+      assert.equal(styled(), null);
+    }
+    delete die.options;
+    for (const patch of [{ visible: false }, { getUserLevel: () => 1 }, { testUserPermission: () => false }]) {
+      speaker.actor = { ...synthetic, ...patch };
+      assert.deepEqual(styled().dieStyle, fallback);
+    }
+    speaker.actor = synthetic;
+    speaker.playersCanSeeName = false;
+    assert.deepEqual(styled().dieStyle, fallback);
+    speaker.playersCanSeeName = true;
+    assert.deepEqual(styled({ ...check, author: { ...author, character: null } }).dieStyle, fallback);
+    assert.equal(reads, 0);
+    const event = styled();
+    assert.deepEqual(event.dieStyle, { body: 0x112233, label: 0xddeeff, edge: 0x8899aa });
+    assert.doesNotMatch(JSON.stringify(event), /PRIVATE/);
+    assert.equal(reads, 1);
+    assert.equal(styled({ ...check, speaker: { actor: base.id } }).dieStyle.body, 0x445566);
+    die.options = { appearance: { background: "#789" } };
+    assert.equal(styled().dieStyle.body, 0x778899);
+    delete die.options;
+    synthetic.getFlag = () => { throw Error(); };
+    assert.deepEqual(styled().dieStyle, fallback);
+  } finally {
+    globalThis.CONST = previous;
+  }
+});
+
 test("optional theme resolution projects only RGB and leaves the roll intact on failure", () => {
   const author = { ...user, getFlag: () => ({ global: { colorset: "midnight" } }) };
   const die = { faces: 20, results: [{ result: 1, active: true }] };
