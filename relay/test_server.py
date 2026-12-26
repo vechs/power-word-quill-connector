@@ -229,10 +229,12 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
         # Browser socket responds to the ping in the server event loop.
         return gm
 
-    async def desktop(self, token, status=101, protocol="1", rolls=False):
+    async def desktop(self, token, status=101, protocol="1", rolls=False, styled=False):
         headers = bearer(token)
         if rolls:
             headers["X-PWQ-Rolls"] = "1"
+        if styled:
+            headers["X-PWQ-Die-Style"] = "1"
         if protocol is not None:
             headers["X-Call-Notes-Protocol"] = protocol
         if status == 101:
@@ -362,6 +364,25 @@ class Session(RelayFixture):
         await gm.close()
         for client in (desktop, legacy):
             self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_dice_style_negotiation_is_per_recorder(self):
+        await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        self.assertTrue((await publisher.receive_json(timeout=2))["ready"])
+        event = {**EVENT, "d20": 11, "dieStyle": {"body": 0, "label": 0xffffff, "edge": 0x654321}}
+        for rolls, styled in [(True, True), (True, False), (False, True), (False, False)]:
+            desktop = await self.desktop(ONE, rolls=rolls, styled=styled)
+            subscription = await publisher.receive_json(timeout=2)
+            self.assertEqual(subscription.get("dieStyle") == 1, rolls and styled)
+            await publisher.send_json(event)
+            expected = dict(event)
+            if not rolls:
+                del expected["d20"]
+            if not (rolls and styled):
+                del expected["dieStyle"]
+            self.assertEqual(await desktop.receive_json(timeout=2), expected)
+            await desktop.close()
+            self.assertFalse((await publisher.receive_json(timeout=2))["listening"])
 
     async def test_ambiguous_gm_recorder_token_rejected(self):
         gm = await self.roster()
@@ -525,6 +546,10 @@ class Session(RelayFixture):
     def test_schema(self):
         self.assertTrue(valid_event(EVENT))
         self.assertTrue(valid_event({**EVENT, "d20": 20, "total": 43}))
+        self.assertFalse(valid_event({**EVENT, "dieStyle": {"body": 1}}))
+        for style in [None, [], {}, {"body": -1}, {"label": 0}, {"body": True}, {"body": "blue"},
+                      {"body": 1, "edge": 0x1000000}, {"body": 1, "texture": "private"}]:
+            self.assertFalse(valid_event({**EVENT, "d20": 12, "dieStyle": style}))
         for value in (-1, 0, 21, True, 1.5, "20"):
             self.assertFalse(valid_event({**EVENT, "d20": value}))
         self.assertFalse(valid_event({k: v for k, v in {**EVENT, "d20": 12}.items() if k != "total"}))

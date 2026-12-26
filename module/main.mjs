@@ -12,7 +12,7 @@ const registered = new Set();
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
 let rejections = 0;
 let status = "Offline", waitingForGM = false;
-let lastRoster, library, detailedRolls = false;
+let lastRoster, library, detailedRolls = false, styledRolls = false;
 
 function report(message) {
   if (status === message) return;
@@ -252,7 +252,7 @@ function stop(message = "Offline") {
   generation++;
   clearTimeout(retry);
   clearTimeout(handshake);
-  waitingForGM = ready = listening = detailedRolls = false;
+  waitingForGM = ready = listening = detailedRolls = styledRolls = false;
   lastRoster = undefined;
   encounters = undefined;
   library?.close();
@@ -378,6 +378,7 @@ async function connect(version) {
         }
       }
       if ((gm && (!recorder || !fullGM())) || typeof data?.listening !== "boolean") return fail(UPGRADE);
+      styledRolls = detailedRolls && data.listening && data.dieStyle === 1;
       if (listening !== data.listening) {
         listening = data.listening;
         syncEncounters(filters());
@@ -523,7 +524,7 @@ function canPublish() {
 Hooks.on("createChatMessage", message => {
   if (!canPublish()) return;
   try {
-    const event = project(game, message, filters(), fullGM());
+    const event = project(game, message, filters(), fullGM(), styledRolls);
     if (!event) return;
     if (!detailedRolls) delete event.d20;
     socket.send(JSON.stringify(event));

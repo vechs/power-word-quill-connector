@@ -99,3 +99,64 @@ test("an enrolled GM can record public player and plain GM rolls without NPCs or
     assert.equal(project(table, { ...roll, ...patch }, {}, true), null);
   }
 });
+
+test("only public kept d20s read the rolling player's negotiated Dice So Nice colours", () => {
+  let reads = 0;
+  const author = { ...user, id: "roller", getFlag(namespace, key) {
+    assert.equal(namespace, "dice-so-nice");
+    assert.equal(key, "appearance");
+    reads++;
+    return { global: { diceColor: "#000000", edgeColor: "#123", texture: "PRIVATE" },
+      d20: { diceColor: "#abcdef", labelColor: "#000", systemSettings: { key: "PRIVATE" } } };
+  } };
+  const die = { faces: 20, results: [{ result: 11, active: true }] };
+  const check = { ...roll, author: "roller", rolls: [{ dice: [die], total: 39 }] };
+  const table = { ...game, users: new Map([["roller", author]]), dice3d: {},
+    modules: new Map([["dice-so-nice", { active: true }]]) };
+  const styled = (msg, filters = {}) => project(table, msg, filters, false, true);
+  assert.equal(project(table, check).dieStyle, undefined);
+  assert.equal(styled(check, { roll: false }), null);
+  assert.equal(styled({ ...check, blind: true }), null);
+  assert.equal(styled({ ...check, rolls: [{ dice: [die, die], total: 39 }] }).dieStyle, undefined);
+  assert.equal(styled({ ...check, author, rolls: [{ dice: [{ ...die, hidden: true }], total: 39 }] }), null);
+  assert.equal(reads, 0);
+  const event = styled(check);
+  assert.equal(reads, 1);
+  assert.deepEqual(event.dieStyle, { body: 0xabcdef, label: 0, edge: 0x112233 });
+  assert.equal(event.d20, 11);
+  assert.doesNotMatch(JSON.stringify(event), /PRIVATE|SECRET|roller/);
+  die.options = { appearance: { background: "#111", foreground: "#fff" } };
+  assert.deepEqual(styled(check).dieStyle, { body: 0x111111, label: 0xffffff, edge: 0x112233 });
+  check.rolls[0].options = { appearance: { background: "#222" } };
+  assert.equal(styled(check).dieStyle.body, 0x222222);
+  table.modules.clear();
+  assert.equal(styled(check).dieStyle, undefined);
+  assert.equal(reads, 3);
+});
+
+test("optional theme resolution projects only RGB and leaves the roll intact on failure", () => {
+  const author = { ...user, getFlag: () => ({ global: { colorset: "midnight" } }) };
+  const die = { faces: 20, results: [{ result: 1, active: true }] };
+  const check = { ...roll, author, rolls: [{ dice: [die], total: 17 }] };
+  const factory = {};
+  const table = { ...game, dice3d: { DiceFactory: factory },
+    modules: new Map([["dice-so-nice", { active: true }]]) };
+  const styled = () => project(table, check, {}, false, true);
+  const fallback = project(table, check);
+  assert.deepEqual(styled(), fallback);
+  factory.getAppearanceForDice = (appearance, type) => {
+    assert.deepEqual(appearance, { global: { colorset: "midnight" } });
+    assert.equal(type, "d20");
+    return { background: "#234", foreground: "#eee", edge: "https://invalid.example", texture: "PRIVATE" };
+  };
+  assert.deepEqual(styled().dieStyle, { body: 0x223344, label: 0xeeeeee });
+  factory.getAppearanceForDice = () => { throw Error("module unavailable"); };
+  assert.deepEqual(styled(), fallback);
+  for (const diceColor of ["red", "#abcdf", "#00ff00ff", ["#ff0000"], "url(x)", "#123\n"]) {
+    author.getFlag = () => ({ global: { diceColor } });
+    assert.deepEqual(styled(), fallback);
+  }
+  author.getFlag = () => undefined;
+  author.color = { toString: () => "#ABC123" };
+  assert.deepEqual(styled().dieStyle, { body: 0xabc123 });
+});

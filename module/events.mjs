@@ -70,7 +70,55 @@ function keptD20(roll) {
   if (Number.isInteger(face) && face >= 1 && face <= 20) return face;
 }
 
-export function project(game, message, filters = {}, gmRecorder = false) {
+// Dice So Nice's custom player colours are stored in appearance.global,
+// with a per-die override. Resolve named colours locally where the installed
+// version exposes its factory. No theme name, URL, actor or flag object goes
+// on the wire. In particular, do not ask the factory to pick random variants.
+function rgb(value) {
+  if (typeof value !== "string" || !/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)) return;
+  const hex = value.slice(1);
+  return Number.parseInt(hex.length === 3 ? [...hex].map(c => c + c).join("") : hex, 16);
+}
+
+function dieStyle(game, sender, roll) {
+  try {
+    if (!game.modules?.get("dice-so-nice")?.active || !game.dice3d) return;
+    const appearance = sender.getFlag("dice-so-nice", "appearance");
+    const global = appearance?.global;
+    const die = appearance?.d20;
+    const term = roll.dice[0].options;
+    const override = roll.options?.appearance;
+    const local = term?.appearance;
+    const colorset = term?.colorset || override?.colorset || local?.colorset ||
+      die?.colorset || global?.colorset || "custom";
+    let background, foreground, edge;
+    if (colorset === "custom") {
+      background = die?.diceColor || global?.diceColor || sender.color?.toString();
+      foreground = die?.labelColor || global?.labelColor;
+      edge = die?.edgeColor || global?.edgeColor;
+    } else {
+      if (typeof colorset !== "string" || !/^[a-z0-9_-]{1,100}$/i.test(colorset) ||
+          colorset === "random" || Object.hasOwn(Object.prototype, colorset)) return;
+      const theme = game.dice3d.DiceFactory?.getAppearanceForDice?.({ global: { colorset } }, "d20");
+      background = theme?.background;
+      foreground = theme?.foreground;
+      edge = theme?.edge;
+    }
+    const body = rgb(override?.background ?? local?.background ?? background);
+    if (body === undefined) return;
+    const style = { body };
+    const ink = rgb(override?.foreground ?? local?.foreground ?? foreground);
+    const rim = rgb(override?.edge ?? local?.edge ?? edge);
+    if (ink !== undefined) style.label = ink;
+    if (rim !== undefined) style.edge = rim;
+    return style;
+  } catch {
+    // Cosmetic module failures must never interrupt the event feed.
+    return;
+  }
+}
+
+export function project(game, message, filters = {}, gmRecorder = false, styledRolls = false) {
   const gm = gmRecorder && game.user?.isGM === true && game.users?.activeGM?.id === game.user.id;
   if ((!gm && game.user?.isGM !== false) || !game.user.active ||
       message.visible !== true || message.isContentVisible !== true ||
@@ -139,6 +187,10 @@ export function project(game, message, filters = {}, gmRecorder = false) {
       const face = keptD20(message.rolls[0]);
       if (face !== undefined) {
         event.d20 = face;
+        if (styledRolls) {
+          const style = dieStyle(game, sender, message.rolls[0]);
+          if (style) event.dieStyle = style;
+        }
         const modifier = event.total - face;
         text += ` · ${face} ${modifier < 0 ? "−" : "+"} ${Math.abs(modifier)} = ${event.total}`;
       } else text += " · " + event.total;

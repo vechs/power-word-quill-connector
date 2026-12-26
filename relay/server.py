@@ -180,7 +180,7 @@ def valid_id(value):
 
 
 def valid_event(event):
-    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total", "d20"}:
+    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total", "d20", "dieStyle"}:
         return False
     if not valid_id(event.get("id")) or type(event.get("kind")) is not str or event["kind"] not in KINDS:
         return False
@@ -190,6 +190,12 @@ def valid_event(event):
         return False
     if "d20" in event and ("total" not in event or type(event["d20"]) is not int or not 1 <= event["d20"] <= 20):
         return False
+    if "dieStyle" in event:
+        style = event["dieStyle"]
+        if ("d20" not in event or type(style) is not dict or "body" not in style
+                or style.keys() - {"body", "label", "edge"}
+                or any(type(value) is not int or not 0 <= value <= 0xffffff for value in style.values())):
+            return False
     if event["kind"] in MARKERS:
         return (event["user"] == "Encounter" and "total" not in event and "token" not in event
                 and re.fullmatch(MARKERS[event["kind"]], event["text"]) is not None)
@@ -799,6 +805,7 @@ class WorldSession:
         self.gm = None
         self.recorder = None
         self.detailed_rolls = set()
+        self.styled_rolls = set()
         self.roster = {}
         self.tickets = {}
         self.publishers = {}
@@ -861,6 +868,8 @@ class WorldSession:
             target = desktop[1]
             if target not in self.detailed_rolls:
                 event.pop("d20", None)
+            if target not in self.styled_rolls:
+                event.pop("dieStyle", None)
             try:
                 await asyncio.wait_for(target.send_json(event, dumps=encode), 3)
             except (ConnectionError, asyncio.TimeoutError):
@@ -921,7 +930,7 @@ class WorldSession:
                 if user in self.publishers or self.roster.get(user, {}).get("verifier") != version:
                     raise ValueError()
                 self.publishers[user] = (version, ws)
-                await ws.send_json({"ready": True, "library": 2, "rolls": 1, "listening": user in self.desktops})
+                await ws.send_json({"ready": True, "library": 2, "rolls": 1, **self.subscription(user)})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
@@ -948,12 +957,18 @@ class WorldSession:
                             invalid.append(desktop[1])
             await asyncio.gather(*(sock.close(code=1008) for sock in invalid), return_exceptions=True)
 
-    async def notify(self, user, enabled):
+    def subscription(self, user):
+        desktop = self.desktops.get(user)
+        if desktop and desktop[1] in self.styled_rolls:
+            return {"listening": True, "dieStyle": 1}
+        return {"listening": desktop is not None}
+
+    async def notify(self, user):
         current = self.publisher(user)
         if current:
             _, publisher = current
             try:
-                await asyncio.wait_for(publisher.send_json({"listening": enabled}), 3)
+                await asyncio.wait_for(publisher.send_json(self.subscription(user)), 3)
             except (ConnectionError, asyncio.TimeoutError):
                 await publisher.close(code=1011)
 
@@ -1258,8 +1273,10 @@ class Relay:
         world.desktops[user] = version, ws
         if request.headers.getall("X-PWQ-Rolls", []) == ["1"]:
             world.detailed_rolls.add(ws)
+            if request.headers.getall("X-PWQ-Die-Style", []) == ["1"]:
+                world.styled_rolls.add(ws)
         try:
-            await world.notify(user, True)
+            await world.notify(user)
             # The desktop endpoint is receive-only. aiohttp handles pongs.
             async for _ in ws:
                 await ws.close(code=1008)
@@ -1267,9 +1284,10 @@ class Relay:
         finally:
             self.sockets.discard(ws)
             world.detailed_rolls.discard(ws)
+            world.styled_rolls.discard(ws)
             if world.desktops.get(user) == (version, ws):
                 del world.desktops[user]
-                await world.notify(user, False)
+                await world.notify(user)
             await ws.close()
         return ws
 
