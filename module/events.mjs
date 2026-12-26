@@ -6,7 +6,7 @@ const LABELS = {
   healing: "Healing", action: "Action", hero_point: "Reroll with Hero Point"
 };
 
-export const FILTERS = { chat: "Public chat", ...LABELS, encounter: "PF2E encounter markers" };
+export const FILTERS = { chat: "Public chat", ...LABELS, encounter: "Public encounter markers" };
 
 export function enabled(event, filters) {
   const category = ["encounter_start", "round", "turn", "encounter_end"].includes(event.kind)
@@ -281,6 +281,14 @@ export function project(game, message, filters = {}, gmRecorder = false, styledR
   return { ...event, kind, text };
 }
 
+// Older saved filters include encounter: true even on browsers where no
+// encounter could ever be recorded. Require an explicit choice there.
+export function markersEnabled(game, selected) {
+  if (selected?.encounter === false) return false;
+  if (game.user.isGM === false && game.system?.id === "pf2e") return true;
+  return selected?.encounter === true && selected.markerScope === (game.user.isGM ? "gm" : "player");
+}
+
 function visibleCharacter(member) {
   return member?.visible === true && member.hidden === false && member.token?.hidden === false
     && member.actor?.type === "character" && member.actor.hasPlayerOwner === true
@@ -294,18 +302,20 @@ export class Encounters {
   #round;
   #turn;
 
-  observe(game, combat, { deleted = false, baseline = false } = {}) {
+  observe(game, combat, { deleted = false, baseline = false, selected, gmRecorder = false } = {}) {
     const events = [];
-    if (game.system.id !== "pf2e" || game.user.isGM !== false || !game.user.active || !combat) return events;
+    const gm = gmRecorder && game.user.isGM === true && game.user.id && game.user.id === game.users.activeGM?.id;
+    if (!markersEnabled(game, selected) || (!gm && game.user.isGM !== false) || !game.user.active || !combat) return events;
     if (deleted ? combat !== this.#combat : combat !== game.combat) return events;
     const same = combat === this.#combat;
     const previous = same ? this.#round : 0;
     const previousTurn = same ? this.#turn : null;
     const round = deleted ? 0 : combat.round;
-    const eligible = combat.visible === true && combat.active === true
+    const eligible = combat.visible === true && (combat.isActive ?? combat.active) === true
       && Number.isInteger(round) && round >= 0 && round <= 99999
       && combat.combatants.some(visibleCharacter);
-    const turn = visibleCharacter(combat.combatant) ? combat.combatant : null;
+    const turn = eligible && visibleCharacter(combat.combatant)
+      && combat.combatants.some(member => member === combat.combatant) ? combat.combatant : null;
     this.#combat = eligible && !deleted ? combat : null;
     this.#round = round;
     this.#turn = turn;

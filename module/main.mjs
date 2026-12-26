@@ -1,4 +1,4 @@
-import { clean, Encounters, FILTERS, project } from "./events.mjs";
+import { clean, Encounters, FILTERS, markersEnabled, project } from "./events.mjs";
 
 import { digest, fullGM, Library } from "./library.mjs";
 
@@ -27,8 +27,9 @@ function filters() {
 
 function filterForm() {
   const selected = filters();
+  const checked = kind => kind === "encounter" ? markersEnabled(game, selected) : selected[kind] !== false;
   const fields = Object.entries(FILTERS).map(([kind, label]) =>
-    `<label><input type="checkbox" name="event-${kind}" ${selected[kind] !== false ? "checked" : ""}> ${label}</label>`);
+    `<label><input type="checkbox" name="event-${kind}" ${checked(kind) ? "checked" : ""}> ${label}</label>`);
   return `<fieldset><legend>Send public events</legend>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">${fields.join("")}</div>
     <p>Save filters without re-entering your player token. Changes apply to new events only.</p></fieldset>`;
@@ -37,6 +38,7 @@ function filterForm() {
 async function saveFilters(button) {
   const selected = Object.fromEntries(Object.keys(FILTERS).map(kind =>
     [kind, button.form.elements["event-" + kind].checked]));
+  if (selected.encounter) selected.markerScope = game.user.isGM ? "gm" : "player";
   await game.settings.set(MODULE, "events", selected);
 }
 
@@ -537,7 +539,7 @@ Hooks.on("createChatMessage", message => {
 });
 
 function syncEncounters(selected) {
-  if (!listening || selected.encounter === false) {
+  if (!listening || !markersEnabled(game, selected)) {
     encounters = undefined;
   } else if (!encounters) {
     // Never replay turns that took place while the filter was off.
@@ -549,8 +551,9 @@ function syncEncounters(selected) {
 function observeCombat(combat, options) {
   if (!encounters) return;
   try {
-    if (filters().encounter === false) return;
-    const events = encounters.observe(game, combat, options);
+    const selected = filters();
+    if (!markersEnabled(game, selected)) return;
+    const events = encounters.observe(game, combat, { ...options, selected, gmRecorder: fullGM() });
     for (const event of events) {
       if (canPublish()) socket.send(JSON.stringify(event));
     }

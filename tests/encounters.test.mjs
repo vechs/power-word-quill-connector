@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { enabled, Encounters, FILTERS } from "../module/events.mjs";
+import { enabled, Encounters, FILTERS, markersEnabled } from "../module/events.mjs";
 
 function table() {
   const actor = { id: "PRIVATE_CHARACTER", type: "character", hasPlayerOwner: true };
@@ -112,4 +112,58 @@ test("filters include all supported categories by default and encounter filterin
     assert.equal(enabled({ kind }, { encounter: false }), false);
   }
   assert.equal(enabled({ kind: "unknown" }, {}), false);
+});
+
+test("additional systems and full GM subscriptions require an explicit role-scoped opt-in", () => {
+  for (const role of ["player", "gm"]) {
+    const { game, combat, update } = table();
+    game.system.id = "other";
+    const gmRecorder = role === "gm";
+    if (gmRecorder) {
+      game.user = { id: "guide", isGM: true, active: true };
+      game.users.activeGM = game.user;
+    }
+    const selected = { encounter: true, markerScope: role };
+    const options = { selected, gmRecorder };
+    assert.equal(markersEnabled(game, {}), false);
+    assert.deepEqual(update({ gmRecorder, selected: { encounter: true } }), []);
+    assert.deepEqual(update({ gmRecorder, selected: { ...selected, markerScope: gmRecorder ? "player" : "gm" } }), []);
+    assert.deepEqual(update({ ...options, selected: { ...selected, encounter: false } }), []);
+    if (gmRecorder) {
+      assert.deepEqual(update({ selected }), []);
+      game.users.activeGM = { id: "different" };
+      assert.deepEqual(update(options), []);
+      game.users.activeGM = game.user;
+    }
+    delete combat.active;
+    combat.isActive = true;
+    assert.deepEqual(update({ ...options, baseline: true }), []);
+    assert.deepEqual(update(options), []);
+    combat.round = 2;
+    assert.deepEqual(update(options).map(e => e.kind), ["round", "turn"]);
+    combat.combatant = { ...combat.combatant };
+    assert.deepEqual(update(options), []);
+    combat.isActive = false;
+    combat.active = true;
+    combat.round++;
+    assert.deepEqual(update(options), []);
+  }
+});
+
+test("an opted-in GM still cannot emit hidden or NPC-only turns", () => {
+  const { game, combat, hero, npc, update } = table();
+  game.user = { active: true, id: "gm", isGM: true };
+  game.users.activeGM = game.user;
+  const options = { gmRecorder: true, selected: { markerScope: "gm", encounter: true } };
+  assert.equal(markersEnabled(game, { encounter: true }), false);
+  hero.hidden = true;
+  assert.deepEqual(update(options), []);
+  hero.hidden = false;
+  hero.token.hidden = true;
+  assert.deepEqual(update(options), []);
+  hero.token.hidden = false;
+  combat.combatant = npc;
+  const events = update(options);
+  assert.deepEqual(events.map(e => e.kind), ["encounter_start", "round"]);
+  assert.doesNotMatch(JSON.stringify(events), /SECRET|PRIVATE/);
 });
