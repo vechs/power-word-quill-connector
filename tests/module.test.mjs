@@ -249,6 +249,9 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   const publicRoll = { ...message, author: gm, isRoll: true, rolls: [
     { total: 43, dice: [{ faces: 20, results: [{ result: 17, active: true }] }] }
   ] };
+  const [die] = publicRoll.rolls[0].dice;
+  die.results.push({ result: 7, active: false, discarded: true });
+  publicRoll.rolls[0].terms = [die, { operator: "+" }, { number: 26 }];
   game.modules = new Map([["dice-so-nice", { active: true }]]);
   game.dice3d = {};
   gm.getFlag = () => ({ global: { diceColor: "#fe9" } });
@@ -259,9 +262,11 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   hooks.createChatMessage(publicRoll);
   assert.equal(JSON.parse(recorder.sent.at(-1)).d20, 17);
   assert.equal(JSON.parse(recorder.sent.at(-1)).dieStyle, undefined);
-  recorder.onmessage({ data: JSON.stringify({ listening: true, dieStyle: 1 }) });
+  assert.equal(JSON.parse(recorder.sent.at(-1)).dice, undefined);
+  recorder.onmessage({ data: JSON.stringify({ listening: true, dieStyle: 1, dice: 1 }) });
   hooks.createChatMessage(publicRoll);
   assert.deepEqual(JSON.parse(recorder.sent.at(-1)).dieStyle, { body: 0xffee99 });
+  assert.equal(JSON.parse(recorder.sent.at(-1)).dice.faces[1].value, 7);
   hooks.createChatMessage({ ...publicRoll, whisper: ["boss"] });
   recorder.onmessage({ data: JSON.stringify({ listening: false }) });
   hooks.createChatMessage(publicRoll);

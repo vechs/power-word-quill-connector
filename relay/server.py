@@ -180,8 +180,34 @@ def valid_id(value):
     return type(value) is str and bool(ID.fullmatch(value))
 
 
+def valid_dice(detail, d20):
+    if type(detail) is not dict or detail.keys() - {"faces", "keep"}:
+        return False
+    faces = detail.get("faces")
+    if type(faces) is not list or not 2 <= len(faces) <= 16:
+        return False
+    kept = []
+    for die in faces:
+        if (type(die) is not dict or die.keys() != {"sides", "value", "state"}
+                or type(die["sides"]) is not int or not 2 <= die["sides"] <= 20
+                or type(die["value"]) is not int or not 1 <= die["value"] <= die["sides"]
+                or die["state"] not in ("kept", "dropped", "rerolled")):
+            return False
+        if die["state"] == "kept":
+            kept.append(die["value"])
+    if not kept or (d20 is not None and (kept != [d20] or any(die["sides"] != 20 for die in faces))):
+        return False
+    if "keep" not in detail:
+        return True
+    if d20 is None or len(faces) != 2 or not any(die["state"] == "dropped" for die in faces):
+        return False
+    values = [die["value"] for die in faces]
+    return ((detail["keep"] == "highest" and d20 == max(values)) or
+            (detail["keep"] == "lowest" and d20 == min(values)))
+
+
 def valid_event(event):
-    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total", "d20", "dieStyle"}:
+    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total", "d20", "dieStyle", "dice"}:
         return False
     if not valid_id(event.get("id")) or type(event.get("kind")) is not str or event["kind"] not in KINDS:
         return False
@@ -190,6 +216,8 @@ def valid_event(event):
     if "token" in event and not valid_text(event["token"]):
         return False
     if "d20" in event and ("total" not in event or type(event["d20"]) is not int or not 1 <= event["d20"] <= 20):
+        return False
+    if "dice" in event and ("total" not in event or not valid_dice(event["dice"], event.get("d20"))):
         return False
     if "dieStyle" in event:
         style = event["dieStyle"]
@@ -828,6 +856,7 @@ class WorldSession:
         self.recorder = None
         self.detailed_rolls = set()
         self.styled_rolls = set()
+        self.dice_details = set()
         self.roster = {}
         self.tickets = {}
         self.publishers = {}
@@ -890,6 +919,8 @@ class WorldSession:
             target = desktop[1]
             if target not in self.detailed_rolls:
                 event.pop("d20", None)
+            if target not in self.dice_details:
+                event.pop("dice", None)
             if target not in self.styled_rolls:
                 event.pop("dieStyle", None)
             try:
@@ -981,9 +1012,12 @@ class WorldSession:
 
     def subscription(self, user):
         desktop = self.desktops.get(user)
+        capabilities = {"listening": desktop is not None}
         if desktop and desktop[1] in self.styled_rolls:
-            return {"listening": True, "dieStyle": 1}
-        return {"listening": desktop is not None}
+            capabilities["dieStyle"] = 1
+        if desktop and desktop[1] in self.dice_details:
+            capabilities["dice"] = 1
+        return capabilities
 
     async def notify(self, user):
         current = self.publisher(user)
@@ -1297,6 +1331,8 @@ class Relay:
         world.desktops[user] = version, ws
         if request.headers.getall("X-PWQ-Rolls", []) == ["1"]:
             world.detailed_rolls.add(ws)
+            if request.headers.getall("X-PWQ-Dice", []) == ["1"]:
+                world.dice_details.add(ws)
             if request.headers.getall("X-PWQ-Die-Style", []) == ["1"]:
                 world.styled_rolls.add(ws)
         try:
@@ -1308,6 +1344,7 @@ class Relay:
         finally:
             self.sockets.discard(ws)
             world.detailed_rolls.discard(ws)
+            world.dice_details.discard(ws)
             world.styled_rolls.discard(ws)
             if world.desktops.get(user) == (version, ws):
                 del world.desktops[user]

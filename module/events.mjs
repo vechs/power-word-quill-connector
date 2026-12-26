@@ -70,6 +70,67 @@ function keptD20(roll) {
   if (Number.isInteger(face) && face >= 1 && face <= 20) return face;
 }
 
+// Only project additive, public rolls. A success count, nested expression,
+// dropped die term or unexpected result state gets the existing fallback.
+// Use evaluated terms, never the formula, chat card or a system's private flags.
+function breakdown(roll) {
+  const { dice, terms } = roll;
+  if (!Array.isArray(dice) || !dice.length || dice.length > 16 ||
+      !Array.isArray(terms) || terms.length % 2 !== 1 || terms.length > 63) return;
+  const faces = [];
+  let kept = 0, total = 0, sign = 1, index = 0;
+  for (const [i, term] of terms.entries()) {
+    if (!term || concealed(term)) return;
+    if (i % 2) {
+      if (!["+", "-"].includes(term.operator)) return;
+      sign = term.operator === "-" ? -1 : 1;
+      continue;
+    }
+    if (term !== dice[index]) {
+      if (!Number.isInteger(term.number) || Math.abs(term.number) > 2147483647 || term.results) return;
+      total += sign * term.number;
+      continue;
+    }
+    index++;
+    const sides = term.faces;
+    if (sign !== 1 || !Number.isInteger(sides) || sides < 2 || sides > 20 ||
+        !Array.isArray(term.results) || !term.results.length || faces.length + term.results.length > 16) return;
+    const before = kept;
+    for (const r of term.results) {
+      if (!r || concealed(r) || typeof r.active !== "boolean" ||
+          !Number.isInteger(r.result) || r.result < 1 || r.result > sides ||
+          (r.count != null && r.count !== r.result) || r.success != null || r.failure != null || r.exploded ||
+          (r.discarded != null && typeof r.discarded !== "boolean") ||
+          (r.rerolled != null && typeof r.rerolled !== "boolean")) return;
+      if (r.active) {
+        if (r.rerolled || r.discarded) return;
+        kept++;
+        total += r.result;
+      } else if (!r.rerolled && !r.discarded) return;
+      faces.push({ sides, value: r.result, state: r.active ? "kept" : r.rerolled ? "rerolled" : "dropped" });
+    }
+    if (kept === before) return;
+  }
+  if (index !== dice.length || faces.length < 2 || total !== roll.total) return;
+  const detail = { faces };
+  const modifiers = dice[0].modifiers;
+  if (dice.length === 1 && dice[0].faces === 20 && faces.length === 2 && kept === 1 &&
+      Array.isArray(modifiers) && modifiers.length === 1 && typeof modifiers[0] === "string") {
+    const dropped = faces.find(f => f.state === "dropped");
+    const active = faces.find(f => f.state === "kept");
+    if (dropped && /^kh1?$/i.test(modifiers[0]) && active.value >= dropped.value) detail.keep = "highest";
+    if (dropped && /^kl1?$/i.test(modifiers[0]) && active.value <= dropped.value) detail.keep = "lowest";
+  }
+  return detail;
+}
+
+function concealed(part) {
+  const options = part?.options;
+  return part?.hidden || part?.secret || part?.blind || part?.private ||
+    options?.secret || options?.hidden || options?.blind || options?.private || options?.hideResults ||
+    (options?.rollMode != null && !["publicroll", "public"].includes(options.rollMode));
+}
+
 // Dice So Nice's custom player colours are stored in appearance.global,
 // with a per-die override. Resolve named colours locally where the installed
 // version exposes its factory. No theme name, URL, actor or flag object goes
@@ -118,7 +179,7 @@ function dieStyle(game, sender, roll) {
   }
 }
 
-export function project(game, message, filters = {}, gmRecorder = false, styledRolls = false) {
+export function project(game, message, filters = {}, gmRecorder = false, styledRolls = false, showDice = false) {
   const gm = gmRecorder && game.user?.isGM === true && game.users?.activeGM?.id === game.user.id;
   if ((!gm && game.user?.isGM !== false) || !game.user.active ||
       message.visible !== true || message.isContentVisible !== true ||
@@ -175,15 +236,17 @@ export function project(game, message, filters = {}, gmRecorder = false, styledR
     const totals = [];
     if (message.rolls.length > 10) return null;
     for (const roll of message.rolls) {
-      const mode = roll.options?.rollMode;
-      if (roll.dice?.some(die => die?.options?.secret || die?.hidden || die?.secret ||
-          die?.results?.some(r => r?.hidden || r?.secret))) return null;
-      if (roll.options?.secret || (mode != null && !["publicroll", "public"].includes(mode)) ||
+      if (concealed(roll) || roll.terms?.some(concealed) ||
+          roll.dice?.some(die => concealed(die) || die?.results?.some(concealed)) ||
           !Number.isInteger(roll.total) || Math.abs(roll.total) > 2147483647) return null;
       totals.push(roll.total);
     }
     if (totals.length === 1) {
       event.total = totals[0];
+      if (showDice) {
+        const detail = breakdown(message.rolls[0]);
+        if (detail) event.dice = detail;
+      }
       const face = keptD20(message.rolls[0]);
       if (face !== undefined) {
         event.d20 = face;

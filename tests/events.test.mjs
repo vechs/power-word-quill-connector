@@ -160,3 +160,54 @@ test("optional theme resolution projects only RGB and leaves the roll intact on 
   author.color = { toString: () => "#ABC123" };
   assert.deepEqual(styled().dieStyle, { body: 0xabc123 });
 });
+
+test("negotiated public dice keep only evaluated faces and explicit keep or reroll states", () => {
+  const d20 = { faces: 20, modifiers: ["kh1"], results: [
+    { result: 13, active: false, discarded: true }, { result: 16, active: true }
+  ] };
+  const dice = [d20];
+  const terms = [d20, { operator: "+" }, { number: 6 }];
+  const check = { ...roll, rolls: [{ total: 22, dice, terms, formula: "PRIVATE" }] };
+  const read = (row = check) => project(game, row, {}, false, false, true);
+  assert.equal(project(game, check).dice, undefined);
+  assert.deepEqual(read().dice, { faces: [
+    { sides: 20, value: 13, state: "dropped" }, { sides: 20, value: 16, state: "kept" }
+  ], keep: "highest" });
+  assert.doesNotMatch(JSON.stringify(read()), /PRIVATE|SECRET|kh1|operator/);
+  assert.equal(read().d20, 16);
+  d20.modifiers = ["kl"];
+  assert.equal(read().dice.keep, undefined);
+  d20.results[0].result = 19;
+  assert.equal(read().dice.keep, "lowest");
+  d20.results[0].rerolled = true;
+  assert.equal(read().dice.keep, undefined);
+  assert.equal(read().dice.faces[0].state, "rerolled");
+  for (const flag of [{ secret: true }, { hidden: true }, { options: { hidden: true } },
+                      { options: { hideResults: true } }, { options: { rollMode: "gmroll" } }]) {
+    d20.results[0] = { result: 2, active: false, discarded: true, ...flag };
+    assert.equal(read(), null);
+  }
+  assert.equal(read({ ...check, blind: true }), null);
+});
+
+test("public multi-dice breakdown requires a complete supported additive result", () => {
+  const d6 = { faces: 6, results: [{ result: 1, active: true }, { result: 3, active: true }] };
+  const d4 = { faces: 4, results: [{ result: 4, active: true }] };
+  const dice = [d6, d4];
+  const terms = [d6, { operator: "+" }, d4, { operator: "-" }, { number: 3 }];
+  const read = (patch = {}) => project(game, { ...roll, rolls: [{ total: 5, dice, terms, ...patch }] }, {}, false, false, true);
+  assert.deepEqual(read().dice.faces.map(f => [f.sides, f.value]), [[6, 1], [6, 3], [4, 4]]);
+  assert.equal(read().d20, undefined);
+  for (const patch of [{ total: 3 }, { terms: [d6, { operator: "*" }, d4] },
+                       { terms: [] }, { terms: [d6] }, { dice: [d4, d6] }]) {
+    assert.equal(read(patch).dice, undefined);
+  }
+  const original = d4.results[0];
+  for (const patch of [{ result: 5 }, { active: false }, { discarded: true }, { success: false },
+                       { count: 0 }, { exploded: true }, { active: 1 }]) {
+    d4.results = [{ ...original, ...patch }];
+    assert.equal(read().dice, undefined);
+  }
+  d4.results = Array(15).fill({ result: 1, active: true });
+  assert.equal(read({ total: 16 }).dice, undefined);
+});

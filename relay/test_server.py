@@ -229,12 +229,14 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
         # Browser socket responds to the ping in the server event loop.
         return gm
 
-    async def desktop(self, token, status=101, protocol="1", rolls=False, styled=False):
+    async def desktop(self, token, status=101, protocol="1", rolls=False, styled=False, dice=False):
         headers = bearer(token)
         if rolls:
             headers["X-PWQ-Rolls"] = "1"
         if styled:
             headers["X-PWQ-Die-Style"] = "1"
+        if dice:
+            headers["X-PWQ-Dice"] = "1"
         if protocol is not None:
             headers["X-Call-Notes-Protocol"] = protocol
         if status == 101:
@@ -397,16 +399,22 @@ class Session(RelayFixture):
         publisher = await self.connect(await self.ticket("player", "a", ONE))
         self.assertTrue((await publisher.receive_json(timeout=2))["ready"])
         event = {**EVENT, "d20": 11, "dieStyle": {"body": 0, "label": 0xffffff, "edge": 0x654321}}
-        for rolls, styled in [(True, True), (True, False), (False, True), (False, False)]:
-            desktop = await self.desktop(ONE, rolls=rolls, styled=styled)
+        event["dice"] = {"keep": "highest", "faces": [{"sides": 20, "value": 1, "state": "dropped"},
+                                                       {"sides": 20, "value": 11, "state": "kept"}]}
+        for rolls, styled, dice in [(True, True, True), (True, True, False), (True, False, True),
+                                    (False, True, True), (False, False, False)]:
+            desktop = await self.desktop(ONE, rolls=rolls, styled=styled, dice=dice)
             subscription = await publisher.receive_json(timeout=2)
             self.assertEqual(subscription.get("dieStyle") == 1, rolls and styled)
+            self.assertEqual(subscription.get("dice") == 1, rolls and dice)
             await publisher.send_json(event)
             expected = dict(event)
             if not rolls:
                 del expected["d20"]
             if not (rolls and styled):
                 del expected["dieStyle"]
+            if not (rolls and dice):
+                del expected["dice"]
             self.assertEqual(await desktop.receive_json(timeout=2), expected)
             await desktop.close()
             self.assertFalse((await publisher.receive_json(timeout=2))["listening"])
@@ -584,6 +592,22 @@ class Session(RelayFixture):
                       {"text": "line\nbreak"}, {"text": "<b>secret</b>"}, {"total": True},
                       {"text": "a" * 1001}, {"id": ""}, {"token": " "}, {"kind": "chat"}]:
             self.assertFalse(valid_event({**EVENT, **patch}))
+
+    def test_dice_allowlist(self):
+        a = {"sides": 20, "value": 6, "state": "kept"}
+        b = {"sides": 20, "value": 11, "state": "dropped"}
+        base = {**EVENT, "d20": 6}
+        detail = {"faces": [a, b], "keep": "lowest"}
+        self.assertTrue(valid_event({**base, "dice": detail}))
+        for patch in (None, [], {}, {"faces": [a]}, {"faces": [a]*17}, {**detail, "keep": "highest"},
+                      {**detail, "formula": "private"}, {"faces": [b, b]}, {"faces": [b, b, a, a]}):
+            self.assertFalse(valid_event({**base, "dice": patch}))
+        for patch in [{"value": True}, {"value": 21}, {"sides": 21}, {"sides": 1}, {"state": "private"},
+                      {"value": 0}, {"sides": 20.0}, {"formula": "private"}]:
+            self.assertFalse(valid_event({**base, "dice": {"faces": [a, {**b, **patch}]}}))
+        self.assertFalse(valid_event({**base, "d20": 16, "dice": detail}))
+        self.assertFalse(valid_event({**EVENT, "dice": detail}))
+        self.assertTrue(valid_event({**EVENT, "dice": {"faces": [a, a]}}))
 
     def test_markers(self):
         for kind, text in [("encounter_start", "Encounter started"), ("encounter_end", "Encounter ended"),
