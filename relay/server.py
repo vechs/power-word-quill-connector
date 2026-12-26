@@ -248,6 +248,81 @@ def valid_request(data):
               type(data["revision"]) is str and HEX.fullmatch(data["revision"]))))
 
 
+def valid_href(value):
+    # Only canonical HTTPS links emitted by the module. No userinfo,
+    # local hosts, IP literals, credentials in queries or active schemes.
+    if (type(value) is not str or len(value) > 2048 or not value.startswith("https://")
+            or re.search(r"[\s\\<>?\x00-\x1f\x7f-\x9f\ud800-\udfff]|[a-fA-F0-9]{64}", value)):
+        return False
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+        return (not url.username and "@" not in url.netloc and
+                bool(re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host)) and
+                not host.endswith((".localhost", ".local", ".lan", ".internal")) and
+                (url.port is None or 0 < url.port <= 65535))
+    except ValueError:
+        return False
+
+
+def valid_blocks(blocks):
+    """Bound the inert description vocabulary independently of the frame size."""
+    if type(blocks) is not list or len(blocks) > 2048:
+        return False
+    budget = 16384
+    styles = {"bold", "italic", "underline", "strike", "code", "link"}
+
+    def runs(values):
+        nonlocal budget
+        if type(values) is not list or len(values) > min(budget, 1024):
+            return False
+        budget -= len(values)
+        for run in values:
+            if (type(run) is not dict or type(run.get("text")) is not str or
+                    re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", run["text"]) or
+                    run.keys() - styles - {"text", "href", "uuid"} or
+                    any(run[key] is not True for key in styles.intersection(run)) or
+                    len({"link", "href", "uuid"}.intersection(run)) > 1 or
+                    ("href" in run and not valid_href(run["href"])) or
+                    ("uuid" in run and not valid_uuid(run["uuid"]))):
+                return False
+        return True
+
+    for block in blocks:
+        if type(block) is not dict:
+            return False
+        kind = block.get("kind")
+        if kind == "rule":
+            if set(block) != {"kind"}:
+                return False
+        elif kind == "table":
+            rows = block.get("rows")
+            if set(block) != {"kind", "rows"} or type(rows) is not list or not 1 <= len(rows) <= 256:
+                return False
+            for row in rows:
+                if type(row) is not list or not 1 <= len(row) <= 24:
+                    return False
+                for cell in row:
+                    if (type(cell) is not dict or cell.keys() - {"runs", "header"} or
+                            cell.get("header", True) is not True or not runs(cell.get("runs"))):
+                        return False
+        elif kind in ("paragraph", "quote", "heading", "bullet", "number"):
+            keys = {"kind", "runs"}
+            if kind in ("heading", "bullet", "number"):
+                keys.add("level")
+                if type(block.get("level")) is not int or not int(kind == "heading") <= block["level"] <= 6:
+                    return False
+            if kind == "number":
+                keys.add("number")
+                if type(block.get("number")) is not int or not 1 <= block["number"] <= 100000:
+                    return False
+            if set(block) != keys or not runs(block["runs"]):
+                return False
+        else:
+            return False
+    return True
+
+
 def valid_document(doc, gm, detail=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "subtype" in doc:
@@ -257,6 +332,17 @@ def valid_document(doc, gm, detail=False):
             return False
     if detail:
         keys.update(("text", "secret"))
+        if type(doc) is dict and "blocks" in doc:
+            keys.add("blocks")
+            if doc.get("kind") not in ("journal", "item") or not valid_blocks(doc["blocks"]):
+                return False
+        if type(doc) is dict and "details" in doc:
+            keys.add("details")
+            details = doc["details"]
+            if (doc.get("kind") != "item" or type(details) is not list or len(details) > 24 or
+                    not all(type(d) is dict and set(d) == {"label", "value"} and
+                            valid_text(d["label"], 80) and valid_text(d["value"], 320) for d in details)):
+                return False
         if type(doc) is dict and doc.get("kind") == "scene":
             keys.add("pins")
             pins = doc.get("pins")
@@ -275,7 +361,8 @@ def valid_document(doc, gm, detail=False):
             type(doc["revision"]) is str and HEX.fullmatch(doc["revision"]) and
             type(doc["links"]) is list and len(doc["links"]) <= 512 and
             all(valid_uuid(u) for u in doc["links"]) and
-            (not detail or (type(doc["text"]) is str and type(doc["secret"]) is str and (gm or not doc["secret"]))))
+            (not detail or (type(doc["text"]) is str and type(doc["secret"]) is str and
+                            (not doc["secret"] or (gm and doc["kind"] == "journal")))))
 
 
 def valid_response(data, request, world, user, gm):
@@ -386,8 +473,11 @@ class Library:
                 self.pending = {"op": request["op"], "uuid": request.get("uuid")}
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
-                await asyncio.wait_for(self.module.send_json(
-                    {"library": 2, "session": self.session, "request": request}, dumps=encode), 5)
+                envelope = {"library": 2, "session": self.session, "request": request}
+                if request["op"] == "read":
+                    # Older modules ignore the capability and send plain text.
+                    envelope["rich"] = 1
+                await asyncio.wait_for(self.module.send_json(envelope, dumps=encode), 5)
         finally:
             if self.reader is ws:
                 session = self.session

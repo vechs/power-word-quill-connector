@@ -4,7 +4,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FILTERS } from "../module/events.mjs";
 
-test("registration uses a scoped verifier and never broadcasts the player or GM key", async () => {
+test("registration uses a scoped verifier and never broadcasts the player or GM key", async t => {
   const hooks = {};
   const settings = new Map();
   const legacy = new Map();
@@ -23,7 +23,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   };
   const gm = { id: "boss", name: "GM", active: true, isGM: true };
   const users = Object.assign([player, gm], { activeGM: gm });
-  const saveHook = (name, callback) => { hooks[name] = callback; };
+  const saveHook = (name, callback) => { hooks[name] = callback; return callback; };
   Object.assign(globalThis, {
     game: { user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
             settings: { register: (module, key, options) => {
@@ -39,7 +39,10 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
                 else settings.set(key, value);
               },
               registerMenu: (_, key, options) => { menu = options.type; } } },
-    Hooks: { once: saveHook, on: saveHook },
+    Hooks: { once: saveHook, on: saveHook, off(name, callback) {
+      assert.equal(hooks[name], callback);
+      delete hooks[name];
+    } },
     ui: { notifications: { info() {}, error: assert.fail, warn: assert.fail } },
     foundry: { applications: { api: { DialogV2: class { constructor(options) { this.opts = options; } } } } },
     window: { addEventListener: saveHook },
@@ -201,9 +204,33 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.ok(!enrolled.sent.join("").includes(gmKey));
   assert.ok(!new menu().opts.content.includes(desktopHash));
   Object.assign(game, { journal: [], actors: [], items: [], scenes: [] });
+  assert.equal(hooks.updateItem, undefined);
   enrolled.onmessage({ data: JSON.stringify({ library: 2, session: "desktop", request: { op: "list" } }) });
   await setImmediate();
   assert.equal(JSON.parse(JSON.parse(enrolled.sent.at(-1)).chunk).gm, true);
+  assert.equal(hooks.sightRefresh, undefined);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const before = enrolled.sent.length;
+  for (let i = 0; i < 1000; i++) {
+    hooks.updateScene({}, { _id: "scene", "environment.darknessLevel": 0.5 });
+    hooks.updateItem({ inCompendium: true }, { name: "Compendium" });
+    hooks.updateItem({ parent: { isToken: true } }, { name: "Synthetic" });
+    t.mock.timers.tick(16);
+  }
+  assert.equal(enrolled.sent.length, before);
+  hooks.updateScene({}, { ownership: { default: 0 } });
+  hooks.updateItem({}, { system: { identified: false } });
+  hooks.updateJournalEntryPage({}, { text: { content: "New page" } });
+  t.mock.timers.tick(100);
+  assert.equal(enrolled.sent.length, before + 1);
+  assert.deepEqual(JSON.parse(enrolled.sent.at(-1)), { library: 2, session: "desktop", invalidate: true });
+  hooks.updateItem({}, { name: "Changed again" });
+  enrolled.onmessage({ data: JSON.stringify({ library: 2, session: "desktop", close: true }) });
+  t.mock.timers.tick(100);
+  assert.equal(enrolled.sent.length, before + 1);
+  assert.equal(hooks.updateItem, undefined);
+  assert.equal(hooks.updateScene, undefined);
+  t.mock.timers.reset();
   form.elements.desktop.value = "";
   form.elements.library.checked = false;
   await config.buttons[0].callback(null, { form });

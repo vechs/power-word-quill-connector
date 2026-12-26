@@ -339,7 +339,7 @@ async function connect(version) {
         failures = rejections = 0;
         ui.notifications.info("PW: Quill (Relay) connected.");
         if (access && data.library === 2 && (gm ? fullGM() && HEX.test(access) : access === true)) {
-          library = new Library(ws, gm, hash);
+          library = new Library(ws, gm, hash, observeLibrary);
           if (!library.valid()) return ws.close();
           ws.send(JSON.stringify({ library: 2, enable: access }));
         } else if (access && data.library !== 2) {
@@ -400,27 +400,48 @@ for (const hook of ["userConnected", "deleteUser", "createUser"]) {
   });
 }
 Hooks.on("updateActor", (actor, changed) => {
+  if (!ready || (!library?.session && !game.user.isGM)) return;
   if (changed && !("name" in changed || "type" in changed || "ownership" in changed ||
-      "prototypeToken" in changed || "prototypeToken.name" in changed ||
+      "items" in changed || "prototypeToken" in changed || "prototypeToken.name" in changed ||
       Object.keys(changed).some(k => k.startsWith("ownership.")))) return;
-  library?.invalidate();
-  if (!ready || !game.user.isGM) return;
+  if (library?.session && !actor.inCompendium && !actor.isToken) library.invalidate();
+  if (!game.user.isGM) return;
   if (game.users.some(u => u.active && !u.isGM && u.character?.id === actor.id)) roster();
 });
 
-for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note"]) {
-  for (const action of ["create", "update", "delete"]) {
-    if (kind === "Actor" && action === "update") continue;
-    Hooks.on(action + kind, () => library?.invalidate());
+// These scene changes can affect sight, but do not change scene names,
+// permission levels, dimensions or note data. Unknown fields fail closed.
+const sightOnly = new Set(["_id", "_stats", "backgroundColor", "darkness", "environment", "fog",
+  "lights", "playlist", "playlistSound", "sounds", "tiles", "tokens", "walls", "weather"]);
+
+// Only attach library listeners while a desktop actually has a library open.
+// The roster and chat subscription remain independent of the library.
+function observeLibrary(reader) {
+  const listeners = [];
+  const on = (name, callback) => listeners.push([name, Hooks.on(name, callback)]);
+  const sight = () => reader.checkVisibility();
+  for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note"]) {
+    for (const action of ["create", "update", "delete"]) {
+      if (kind === "Actor" && action === "update") continue;
+      on(action + kind, (doc, changed) => {
+        if (doc.inCompendium || doc.parent?.inCompendium || doc.parent?.isToken || doc.isToken) return;
+        if (kind === "Scene" && action === "update" && changed &&
+            Object.keys(changed).every(k => sightOnly.has(k.split(".", 1)[0]))) return sight();
+        reader.invalidate();
+      });
+    }
   }
-}
-Hooks.on("updateSetting", setting => {
-  if (["monks-enhanced-journal.allow-player", "monks-enhanced-journal.sheet-settings"].includes(setting.key)) {
-    library?.invalidate();
+  on("updateSetting", setting => {
+    if (["monks-enhanced-journal.allow-player", "monks-enhanced-journal.sheet-settings"].includes(setting.key)) {
+      reader.invalidate();
+    }
+  });
+  if (!reader.gm) {
+    for (const hook of ["canvasReady", "canvasTearDown", "sightRefresh"]) on(hook, sight);
   }
-});
-for (const hook of ["canvasReady", "canvasTearDown", "sightRefresh"]) {
-  Hooks.on(hook, () => library?.checkVisibility());
+  return () => {
+    for (const [name, id] of listeners) Hooks.off(name, id);
+  };
 }
 
 function canPublish() {

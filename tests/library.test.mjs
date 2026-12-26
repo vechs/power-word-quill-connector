@@ -1,103 +1,162 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { journalBody, Library } from "../module/library.mjs";
-
-const player = { id: "reader", active: true, role: 1, isGM: false, name: "Robin", getFlag: () => "hash" };
-const gm = { id: "gm", active: true, role: 4, isGM: true, name: "Guide" };
-const levels = { NONE: 0, LIMITED: 1, OBSERVER: 2, OWNER: 3, INHERIT: -1 };
-const collection = (...docs) => Object.assign(docs, { contents: docs, get: id => docs.find(d => d.id === id) });
-const documentOf = (uuid, name, level = 2, more = {}) => ({
-  uuid, name, id: uuid.split(".").at(-1), documentName: uuid.split(".").at(-2), visible: true,
-  ownership: { default: level }, canUserModify: user => user === gm,
-  testUserPermission(user, needed) { return user === gm || level >= needed; },
-  getUserLevel() { return level; }, getFlag() { return this.flags?.["power-word-quill-connector"]?.pwqHandout; },
-  ...more
-});
-const leaf = textContent => ({ nodeType: 3, textContent });
-const element = (tagName, childNodes, attrs = {}) => ({
-  tagName, childNodes, getAttributeNames: () => Object.keys(attrs),
-  classList: { contains: key => (attrs.class ?? "").split(" ").includes(key) }
-});
-function fixture(user = player) {
-  const world = { id: "islands" };
-  const journal = documentOf("JournalEntry.book", "Captain’s log");
-  const page = documentOf("JournalEntry.book.JournalEntryPage.page", "A letter", 2,
-    { type: "text", text: { content: "Letter" }, parent: journal });
-  const hidden = documentOf("JournalEntry.book.JournalEntryPage.gm", "Hidden", 0, { type: "text", parent: journal });
-  const temporary = documentOf("JournalEntry.book.JournalEntryPage.temp", "Temporarily shown", 2,
-    { type: "text", parent: journal, ownership: { default: 0 } });
-  journal.pages = collection(page, hidden, temporary);
-  const actor = documentOf("Actor.sailor", "Sailor", 2, { items: [
-    documentOf("Actor.sailor.Item.compass", "Compass"),
-    documentOf("Actor.sailor.Item.private", "Undiscovered", 2, { system: { identification: { status: "unidentified" } } })
-  ] });
-  const pin = { entryId: "book", pageId: "page", object: { isVisible: true }, x: 250, y: 125 };
-  const scene = documentOf("Scene.island", "Secret island", 2, { navName: "Map",
-    dimensions: { sceneX: 50, sceneY: 25, sceneWidth: 800, sceneHeight: 200 },
-    notes: [pin, { ...pin, pageId: "gm" }, { ...pin, object: { isVisible: false } }] });
-  const game = { world, user, users: Object.assign(collection(player, gm), { activeGM: gm }),
-    actors: [actor], items: [documentOf("Item.key", "Copper key"), documentOf("Item.hint", "Limited", 1)],
-    journal: collection(journal), scenes: [scene] };
-  const controls = [], writes = [];
-  class DialogV2 {
-    constructor(opts) { this.options = opts; }
-    addEventListener(name, callback) { this[name + "Event"] = callback; }
-    async render() { controls.push(this); }
-    async close() { this.closeEvent(); }
-    choose(action) { this.options.buttons.find(btn => btn.action === action).callback(); }
-  }
-  async function create(data) {
-    writes.push(data);
-    const entry = documentOf("JournalEntry.handouts", data.name, 2, { flags: data.flags });
-    const published = documentOf("JournalEntry.handouts.JournalEntryPage.page", "", 0, {
-      ...data.pages[0], parent: entry, async update(changes) {
-        writes.push(changes);
-        this.ownership = { ...this.ownership };
-        for (const [key, value] of Object.entries(changes.ownership)) {
-          if (key.startsWith("-=")) delete this.ownership[key.slice(2)];
-          else this.ownership[key] = value;
-        }
-        this.text = changes.text;
-        this.name = changes.name;
-        return this;
-      }
-    });
-    entry.pages = collection(published);
-    game.journal.push(entry);
-    return entry;
-  }
-  Object.assign(globalThis, {
-    game, canvas: { scene }, WebSocket: { OPEN: 1 },
-    foundry: { applications: { api: { DialogV2 } }, documents: { JournalEntry: { create } } },
-    CONST: { USER_ROLES: { GAMEMASTER: 4 }, DOCUMENT_OWNERSHIP_LEVELS: levels, JOURNAL_ENTRY_PAGE_FORMATS: { HTML: 1 } },
-    document: { createElement(tag) {
-      assert.equal(tag, "template");
-      return { content: { childNodes: [
-        element("P", [leaf("Public "), element("STRONG", [leaf("text")])]),
-        element("SECTION", [element("P", [leaf("Private")])], { class: "secret" }),
-        element("P", [leaf("Hidden by a module")], { style: "display:none" }),
-        element("A", [leaf("Clickable")]),
-        element("SCRIPT", [leaf("Script")]),
-        element("P", [leaf("@UUID[Actor.private]")]),
-        element("P", [leaf("[[1d20]]")])
-      ] } };
-    } }
-  });
-  const sent = [];
-  const socket = { readyState: 1, send(data) { sent.push(JSON.parse(data)); }, close() { this.readyState = 3; } };
-  const library = new Library(socket, user.isGM, "hash");
-  async function run(request) {
-    sent.length = 0;
-    await library.handle({ session: "desktop", request });
-    return sent.length ? JSON.parse(sent.map(packet => packet.chunk).join("")) : undefined;
-  }
-  return { library, controls, writes, game, page, journal, hidden, scene, socket, run };
-}
+import { journalBody } from "../module/library.mjs";
+import { gm, fixture, markup, documentOf, element, leaf, MEJ, monk } from "./library-fixture.mjs";
 
 test("inert journal extraction drops unsupported wrappers, hidden text and inline enrichers", () => {
   fixture();
   assert.deepEqual(journalBody("body", false), { text: "Public text", secret: "" });
   assert.deepEqual(journalBody("body", true), { text: "Public text", secret: "Private" });
+});
+
+test("opt-in formatted reads preserve inline styles, list depth, rules, headings and table structure", async () => {
+  const { page, run } = fixture();
+  markup(
+    element("H2", [leaf("The\u00a0Crossing")]),
+    element("P", [element("EM", [leaf("A "), element("STRONG", [leaf("storm")])]),
+      leaf(" arrives "), element("SPAN", [leaf("tonight")], { style: "text-decoration: underline;" }), leaf(".")]),
+    element("HR", []),
+    element("OL", [element("LI", [leaf("East"), element("UL", [element("LI", [leaf("Bridge")])])]),
+      element("LI", [leaf("West")])], { start: "3" }),
+    element("BLOCKQUOTE", [element("P", [element("S", [leaf("North")]), leaf(" "), element("CODE", [leaf("South")])])]),
+    element("TABLE", [element("THEAD", [element("TR", [element("TH", [leaf("Route")]), element("TH", [])])]),
+      element("TBODY", [element("TR", [element("TD", [leaf("River")], { "data-colwidth": "50" }),
+        element("TD", [leaf("One"), element("BR", []), leaf("Two")])])])], { style: "border-collapse: collapse; width:100%;" })
+  );
+  const read = { op: "read", uuid: page.uuid };
+  const { doc } = await run(read);
+  assert.deepEqual(doc.blocks, [
+    { kind: "heading", level: 2, runs: [{ text: "The Crossing" }] },
+    { kind: "paragraph", runs: [{ text: "A ", italic: true }, { text: "storm", italic: true, bold: true },
+      { text: " arrives " }, { text: "tonight", underline: true }, { text: "." }] },
+    { kind: "rule" },
+    { kind: "number", number: 3, level: 0, runs: [{ text: "East" }] },
+    { kind: "bullet", level: 1, runs: [{ text: "Bridge" }] },
+    { kind: "number", number: 4, level: 0, runs: [{ text: "West" }] },
+    { kind: "quote", runs: [{ text: "North", strike: true }, { text: " " }, { text: "South", code: true }] },
+    { kind: "table", rows: [
+      [{ header: true, runs: [{ text: "Route" }] }, { header: true, runs: [] }],
+      [{ runs: [{ text: "River" }] }, { runs: [{ text: "One" }, { text: "\nTwo" }] }]
+    ] }
+  ]);
+  assert.equal(doc.text, "The Crossing\nA storm arrives tonight.\nEast\nBridge\nWest\nNorth South\nRoute\nRiver\nOne\nTwo");
+  const legacy = (await run(read, null)).doc;
+  assert.equal(legacy.blocks, undefined);
+  assert.equal(legacy.text, doc.text);
+  assert.ok((await run({ op: "list" })).docs.every(row => !row.blocks && !row.details));
+});
+
+test("links keep surrounding prose and recheck the target, carrier and module permissions on every read", async () => {
+  const { game, run, page, journal } = fixture();
+  const prefs = monk(game);
+  const person = documentOf("JournalEntry.book.JournalEntryPage.friend", "Guide", 2,
+    { type: "text", text: { content: "Guide" }, flags: { [MEJ]: { type: "person" } }, parent: journal });
+  journal.pages.push(person);
+  markup(element("P", [
+    leaf("Bring @UUID[Actor.sailor.Item.compass]{a compass} and @UUID[Item.key]. "),
+    element("A", [leaf("Meet")], { "data-uuid": person.uuid, class: "content-link" }),
+    leaf(" @UUID[Compendium.anonymous.pack.Item.id]{Somebody}. "),
+    leaf("Avoid @UUID[Actor.sailor.Item.private]{Undiscovered} @UUID[Item.hint]{Limited} @UUID[Missing.item]{Unknown} "),
+    leaf("@Check[dc:19]{DC 19} [[1d20]] @Damage[1d6[fire]] at dusk."),
+    leaf(" Read @UUID[JournalEntry.book#top]{the log}.")
+  ]));
+  const read = { op: "read", uuid: page.uuid };
+  const { doc } = await run(read);
+  assert.equal(doc.text, "Bring a compass and Copper key. Meet Somebody. Avoid at dusk. Read the log.");
+  const links = doc.blocks[0].runs.filter(r => r.uuid || r.link);
+  assert.deepEqual(links, [
+    { text: "a compass", uuid: "Actor.sailor.Item.compass" },
+    { text: "Copper key", uuid: "Item.key" },
+    { text: "Meet", uuid: person.uuid },
+    { text: "Somebody", link: true },
+    { text: "the log", uuid: page.uuid }
+  ]);
+  assert.doesNotMatch(JSON.stringify(doc), /anonymous|private|Undiscovered|Limited|Unknown|Check|DC 19|1d20|1d6/);
+  game.actors[0].visible = false;
+  prefs["allow-player"] = false;
+  game.items[0].system = { identified: false };
+  assert.doesNotMatch(JSON.stringify(await run(read)), /compass|Copper|Meet|friend|Item\.key/);
+});
+
+test("rich projections never include secrets, inline attributes, private URLs or active markup", async () => {
+  const { page, run } = fixture(gm);
+  const href = "https://manual.example/guide#basics";
+  markup(
+    element("A", [leaf("Manual")], { href, target: "_blank", title: "Private" }),
+    ...["http://manual.example", "javascript:attack()", "https://127.0.0.1/", "https://localhost/",
+      "https://user:password@manual.example", "https://manual.example/?token=secret", "https://internal.lan", "https://manual.example:0"]
+      .map(href => element("A", [leaf("Invalid")], { href })),
+    element("SECTION", [element("H2", [leaf("Secret")])], { class: "secret" }),
+    element("P", [leaf("Hidden")], { style: "font-weight:bold; opacity:0" }),
+    element("DIV", [leaf("Hidden")], { class: "gm-only" }),
+    element("A", [leaf("Hidden")], { href, onclick: "run()" }),
+    element("P", [leaf("Hidden")], { "data-visibility": "gm" })
+  );
+  const { doc } = await run({ op: "read", uuid: page.uuid });
+  assert.equal(doc.secret, "Secret");
+  assert.equal(doc.text, "Manual");
+  assert.deepEqual(doc.blocks, [{ kind: "paragraph", runs: [{ text: "Manual", href }] }]);
+});
+
+test("rich item reads project identified descriptions and a small set of public display fields only", async () => {
+  const { game, run } = fixture();
+  const item = game.actors[0].items[0];
+  item.type = "equipment";
+  item.flags = { private: "A note" };
+  item.system = {
+    description: { value: "<p>Find north</p>", gm: "Hidden", unidentified: "False" },
+    level: { value: 4 }, traits: { rarity: "rare", value: ["magical", "water"] },
+    price: { value: { gp: 10, sp: 2, notes: "Private" } }, quantity: 1, bulk: { value: 0.1 },
+    rules: [{ name: "Private" }], formula: "[[1d20]]", notes: "Private", category: "<script>"
+  };
+  const input = markup(element("P", [leaf("Find "), element("B", [leaf("north")])]),
+    element("SECTION", [leaf("Hidden")], { class: "secret" }));
+  const read = { op: "read", uuid: item.uuid };
+  const { doc } = await run(read);
+  assert.equal(input(), item.system.description.value);
+  assert.equal(doc.text, "Find north");
+  assert.deepEqual(doc.blocks, [{ kind: "paragraph", runs: [{ text: "Find " }, { text: "north", bold: true }] }]);
+  assert.deepEqual(Object.fromEntries(doc.details.map(d => [d.label, d.value])), {
+    Type: "equipment", Level: "4", Rarity: "rare", Traits: "magical, water", Quantity: "1", Bulk: "0.1", Price: "10 gp, 2 sp"
+  });
+  assert.doesNotMatch(JSON.stringify(doc), /private|hidden|false description|1d20|script|<p>/i);
+  const legacy = (await run(read, null)).doc;
+  assert.equal(legacy.text, "Sailor");
+  assert.equal(legacy.details, undefined);
+  assert.equal(legacy.blocks, undefined);
+  item.system.identification = { status: "unidentified" };
+  assert.equal((await run(read)).code, "denied");
+  item.system.identification.status = "identified";
+  game.actors[0].visible = false;
+  assert.equal((await run(read)).code, "denied");
+  game.items[0].system = { description: "Description", price: { value: 3, denomination: "sp" } };
+  const world = (await run({ op: "read", uuid: "Item.key" })).doc;
+  assert.equal(input(), "Description");
+  assert.deepEqual(world.details, [{ label: "Price", value: "3 sp" }]);
+});
+
+test("layout limits degrade to plain text without dropping the end of the document", () => {
+  fixture();
+  for (const node of [
+    element("DIV", Array.from({ length: 2049 }, () => element("P", [leaf("Line")]))),
+    element("P", Array.from({ length: 1025 }, () => element("B", [leaf("Z")]))),
+    element("TABLE", [element("TR", Array.from({ length: 25 }, () => element("TD", [leaf("Cell")])))]),
+    element("TABLE", Array.from({ length: 257 }, () => element("TR", [element("TD", [leaf("Cell")])])))
+  ]) {
+    markup(node, element("P", [leaf("Last")]));
+    const doc = journalBody("Content", false, true);
+    assert.equal(doc.blocks, undefined);
+    assert.ok(doc.text.endsWith("\nLast"));
+  }
+});
+
+test("a read retains plain text if sending the layout too would exceed four MiB", async () => {
+  const { page, run } = fixture();
+  const paragraph = "Voice ".repeat(360000).trim();
+  markup(element("P", [leaf(paragraph)]));
+  const { doc } = await run({ op: "read", uuid: page.uuid });
+  assert.equal(doc.blocks, undefined);
+  assert.equal(doc.text.length, paragraph.length);
 });
 
 test("player documents are projected again for each request, including links and scene pins", async () => {
@@ -174,15 +233,6 @@ test("cancelled, disconnected or stale reviews never write", async () => {
   assert.equal(writes.length, 1);
 });
 
-const MEJ = "monks-enhanced-journal";
-
-function monk(game) {
-  const prefs = { "allow-player": true, "sheet-settings": {} };
-  game.modules = new Map([[MEJ, { active: true }]]);
-  game.settings = { get: (module, key) => module === MEJ ? prefs[key] : undefined };
-  return prefs;
-}
-
 test("native text and permitted Monk's descriptions coexist, regardless of runtime sheet conversion", async () => {
   const { game, run, page, journal } = fixture();
   const prefs = monk(game);
@@ -203,6 +253,7 @@ test("native text and permitted Monk's descriptions coexist, regardless of runti
     const { doc } = await run({ op: "read", uuid: d.uuid });
     assert.equal(doc.subtype, d.subtype);
     assert.equal(doc.text, "Public text");
+    assert.deepEqual(doc.blocks, [{ kind: "paragraph", runs: [{ text: "Public " }, { text: "text", bold: true }] }]);
     assert.equal(doc.secret, "");
     assert.equal(doc.managed, false);
     assert.doesNotMatch(JSON.stringify(doc), /private|objective|relationship|alternate|purchasing/i);

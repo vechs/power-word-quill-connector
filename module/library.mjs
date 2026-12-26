@@ -49,37 +49,173 @@ function identified(item) {
     item.system?.identified?.value !== false && (status === undefined || status === "identified");
 }
 
-const blocks = new Set("P DIV H1 H2 H3 H4 H5 H6 BR UL OL LI BLOCKQUOTE HR TABLE THEAD TBODY TR TH TD PRE SECTION".split(" "));
-const inline = new Set("STRONG B I EM U S SUP SUB CODE SPAN".split(" "));
+const blockTags = new Set("P DIV H1 H2 H3 H4 H5 H6 BR UL OL LI BLOCKQUOTE HR TABLE THEAD TBODY TFOOT TR TH TD PRE SECTION".split(" "));
+const inlineTags = new Set("STRONG B I EM U S STRIKE DEL SUP SUB CODE SPAN A".split(" "));
+const marks = { STRONG: "bold", B: "bold", I: "italic", EM: "italic", U: "underline",
+  S: "strike", STRIKE: "strike", DEL: "strike", CODE: "code", PRE: "code" };
+const linkAttrs = new Set("href target rel title data-uuid data-type data-id data-pack data-anchor data-link data-tooltip-text draggable".split(" "));
+const tableTags = new Set("TABLE TR TH TD".split(" "));
+const dimensions = /^(?:width|height|font-size):\s*[1-9]\d*(?:\.\d+)?(?:px|pt|em|rem|%)$/;
+const colour = /^color:\s*(?:#[a-f\d]{3}(?:[a-f\d]{3})?|rgb\([0-9, ]+\))$/;
 
-// Templates parse into an inert tree. Never attach it, fetch assets, enrich
-// Foundry syntax, walk unknown wrappers, or forward a link target or an HTML attribute.
-export function journalBody(content, gm) {
-  if (typeof content !== "string" || content.length > SIZE) return { text: "", secret: "" };
+// Work with stored markup only. Unknown CSS, plugin wrappers and visibility
+// attributes can denote private content. Never run a sheet or enrich the HTML.
+function formatting(node, secret) {
+  const style = {}, mark = marks[node.tagName];
+  if (mark) style[mark] = true;
+  for (const attr of node.getAttributeNames()) {
+    if (["id", "start", "colspan", "rowspan"].includes(attr)) continue;
+    if (node.tagName === "A" && linkAttrs.has(attr)) continue;
+    if (tableTags.has(node.tagName) && ["border", "scope", "colwidth", "data-colwidth", "cellspacing", "cellpadding"].includes(attr)) continue;
+    if (attr === "class" && (secret || (node.tagName === "A" &&
+        node.getAttribute("class").trim() === "content-link"))) continue;
+    if (attr !== "style") return;
+    for (const css of node.getAttribute("style").toLowerCase().split(";")) {
+      const rule = css.trim();
+      if (!rule) continue;
+      if (/^font-weight:\s*(?:bold|[6-9]00)$/.test(rule)) style.bold = true;
+      else if (/^font-style:\s*(?:italic|oblique)$/.test(rule)) style.italic = true;
+      else if (/^text-decoration:\s*underline$/.test(rule)) style.underline = true;
+      else if (/^text-decoration:\s*line-through$/.test(rule)) style.strike = true;
+      else if (!(dimensions.test(rule) || colour.test(rule) || /^text-align:\s*(?:left|right|center|justify)$/.test(rule) ||
+          (tableTags.has(node.tagName) && /^border-collapse:\s*(?:collapse|separate)$/.test(rule)))) return;
+    }
+  }
+  return style;
+}
+
+function webLink(value) {
+  if (!value || value.length > 2048 || !/^https:\/\//i.test(value) ||
+      /[\s\\<>?\p{Cc}\p{Cf}]/u.test(value) || enrich.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.port === "0" || url.href.length > 2048 || enrich.test(url.href) ||
+        !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname) ||
+        /\.(?:localhost|local|lan|internal)$/.test(url.hostname)) return;
+    return url.href;
+  } catch { return; }
+}
+
+// A label from the visible text is sufficient for a compendium link. Never
+// query a pack or disclose its identifier. World targets need their own grant.
+function documentLink(id, resolve) {
+  if (id?.startsWith("Compendium.")) return { link: true };
+  const target = id.split("#", 1)[0];
+  if (UUID.test(target)) return resolve(target);
+}
+
+// Inert templates never join the live DOM or fetch assets. Derive both the
+// plain projection and the optional bounded layout from the same visible runs.
+export function journalBody(content, gm, rich = false, resolve = () => undefined) {
+  if (!content || typeof content !== "string" || content.length > SIZE) return { text: "", secret: "" };
   const template = document.createElement("template");
   template.innerHTML = content;
-  const parts = [[], []];
-  function visit(node, secret, depth) {
+  const parts = [[], []], blocks = [];
+  let runs = [], count = 0;
+  function add(block) {
+    if (blocks.length >= 2048) rich = false;
+    if (rich) blocks.push(block);
+  }
+  function flush(ctx) {
+    const line = runs;
+    runs = [];
+    const text = line.map(run => run.text).join("").trim();
+    if (!text || enrich.test(text) || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(text)) return;
+    parts[+ctx.secret].push(text);
+    if (ctx.secret || !rich) return;
+    line.at(-1).text = line.at(-1).text.trimEnd();
+    if (!line.at(-1).text) line.pop();
+    count += line.length;
+    if (line.length > 1024 || count > 16384) rich = false;
+    if (ctx.cell) {
+      if (ctx.cell.runs.length + line.length > 1024) rich = false;
+      if (!rich) return;
+      if (ctx.cell.runs.length) line[0].text = "\n" + line[0].text;
+      ctx.cell.runs.push(...line);
+    } else add({ ...ctx.block, runs: line });
+  }
+  function append(value, style) {
+    const text = !runs.length || runs.at(-1).text.endsWith(" ") ? value.trimStart() : value;
+    if (text) runs.push({ text, ...style });
+  }
+  function inline(raw, ctx) {
+    const text = raw.replace(/\s+/gu, " ");
+    // Remove complete rolls and unsupported enrichers without dropping the
+    // paragraph around them. Malformed or split syntax still fails closed.
+    const tokens = /@(\w[\w.:-]*)\s*\[((?:[^\[\]]|\[[^\[\]]*\])*)\](?:\{([^{}]*)\})?|\[\[(?:[^\[\]]|\[[^\[\]]*\])*\]\](?:\{[^{}]*\})?/gu;
+    let offset = 0;
+    for (const match of text.matchAll(tokens)) {
+      append(text.slice(offset, match.index), ctx.style);
+      offset = match.index + match[0].length;
+      if (match[1] !== "UUID" || ctx.secret || ctx.style.uuid || ctx.style.href || ctx.style.link) continue;
+      const dest = documentLink(match[2], resolve);
+      if (!dest) continue;
+      const { name, ...link } = dest;
+      const title = match[3]?.trim() || name;
+      if (title) append(title, { ...ctx.style, ...link });
+    }
+    append(text.slice(offset), ctx.style);
+  }
+  function visit(node, ctx, depth) {
     if (depth > 64) return;
     if (node.nodeType === 3) {
-      parts[+secret].push(node.textContent);
+      if (depth && !ctx.style.code) return inline(node.textContent, ctx);
+      const lines = node.textContent.split(/\r\n?|\n/);
+      for (const [i, line] of lines.entries()) {
+        if (i) flush(ctx);
+        inline(line, ctx);
+      }
       return;
     }
-    if (!blocks.has(node.tagName) && !inline.has(node.tagName)) return;
-    const hidden = node.tagName === "SECTION" && node.classList.contains("secret");
-    if (hidden && !gm) return;
-    if (node.getAttributeNames().some(a => !["id", "start", "colspan", "rowspan"].includes(a) &&
-        !(a === "class" && hidden))) return;
-    const privatePart = secret || hidden;
-    const out = parts[+privatePart];
-    if (blocks.has(node.tagName)) out.push("\n");
-    for (const child of node.childNodes) visit(child, privatePart, depth + 1);
-    if (blocks.has(node.tagName)) out.push("\n");
+    const tag = node.tagName, block = blockTags.has(tag);
+    if (!block && !inlineTags.has(tag)) return;
+    const secret = tag === "SECTION" && node.classList.contains("secret");
+    if (secret && !gm) return;
+    const style = formatting(node, secret);
+    if (!style) return;
+    if (block) flush(ctx);
+    const next = { ...ctx, secret: ctx.secret || secret, style: { ...ctx.style, ...style } };
+    if (tag === "A") {
+      const id = node.getAttribute("data-uuid"), pack = node.getAttribute("data-pack");
+      if (id || pack) {
+        const dest = !next.secret && (id ? documentLink(id, resolve) : { link: true });
+        if (!dest) return;
+        if (dest.uuid) next.style.uuid = dest.uuid;
+        else next.style.link = true;
+      } else {
+        const href = webLink(node.getAttribute("href"));
+        if (!href) return;
+        next.style.href = href;
+      }
+    } else if (/^H[1-6]$/.test(tag)) next.block = { kind: "heading", level: Number(tag[1]) };
+    else if (tag === "BLOCKQUOTE") next.block = { kind: "quote" };
+    else if (tag === "HR" && !next.secret && !next.cell) add({ kind: "rule" });
+    else if (tag === "UL" || tag === "OL") {
+      const start = Number(node.getAttribute("start"));
+      next.list = { ordered: tag === "OL", level: Math.min(6, (ctx.list?.level ?? -1) + 1),
+        number: Number.isInteger(start) && start > 0 && start <= 100000 ? start : 1 };
+    } else if (tag === "LI") {
+      next.block = ctx.list?.ordered ? { kind: "number", level: ctx.list.level, number: Math.min(100000, ctx.list.number++) } :
+        { kind: "bullet", level: ctx.list?.level ?? 0 };
+    } else if (tag === "TABLE" && !next.secret && !next.cell) next.rows = [];
+    else if (tag === "TR" && ctx.rows && !ctx.cell && !ctx.secret) next.row = [];
+    else if ((tag === "TH" || tag === "TD") && ctx.row && !ctx.cell && !ctx.secret) {
+      next.cell = tag === "TH" ? { header: true, runs: [] } : { runs: [] };
+      if (ctx.row.length >= 24) rich = false;
+      if (rich) ctx.row.push(next.cell);
+    }
+    for (const child of node.childNodes) visit(child, next, depth + 1);
+    if (block) flush(next);
+    if (tag === "TR" && next.row !== ctx.row && next.row?.length) {
+      if (next.rows.length >= 256) rich = false;
+      if (rich) next.rows.push(next.row);
+    }
+    if (tag === "TABLE" && !next.cell && next.rows?.length) add({ kind: "table", rows: next.rows });
   }
-  for (const child of template.content.childNodes) visit(child, false, 0);
-  const flatten = values => values.join("").split("\n").map(s => s.trim())
-    .filter(s => s && !enrich.test(s) && !/[\p{Cf}\p{Cs}]/u.test(s)).join("\n");
-  return { text: flatten(parts[0]), secret: gm ? flatten(parts[1]) : "" };
+  const root = { secret: false, style: {}, block: { kind: "paragraph" } };
+  for (const child of template.content.childNodes) visit(child, root, 0);
+  flush(root);
+  return { text: parts[0].join("\n"), secret: parts[1].join("\n"), ...(rich && blocks.length ? { blocks } : {}) };
 }
 
 function recipients() {
@@ -188,7 +324,79 @@ function mapPins(scene, allowed, gm) {
   return pins;
 }
 
-async function inspect(gm, uuid) {
+// Keep this the same gate for listing, direct reads and inline link resolution.
+function readableName(doc, gm, kind, name = doc?.name) {
+  if (!permitted(doc, gm) || (kind === "item" && !gm && !identified(doc))) return;
+  const title = label(name);
+  if (title && !enrich.test(title)) return title;
+}
+
+function resolveLink(uuid, gm, view) {
+  const [type, id, child, childId] = uuid.split(".");
+  // Direct collection lookups only. Never follow an arbitrary Foundry UUID.
+  const find = (docs, key) => docs.get ? docs.get(key) : docs.find(d => d.id === key);
+  const target = (doc, kind, name) => {
+    if (doc?.uuid !== uuid) return;
+    const title = readableName(doc, gm, kind, name);
+    if (title) return { uuid, name: title };
+  };
+  if (type === "Actor") {
+    const actor = find(game.actors, id);
+    if (!child) return target(actor, "actor");
+    if (child === "Item" && readableName(actor, gm, "actor")) return target(find(actor.items, childId), "item");
+  } else if (type === "JournalEntry") {
+    const entry = find(game.journal, id);
+    const name = readableName(entry, gm, "journal");
+    if (!name) return;
+    if (!child) {
+      // The desktop lists pages, not journal containers.
+      const page = entry.pages.find(p => view(p) && readableName(p, gm, "journal"));
+      if (page) return { uuid: page.uuid, name };
+      return;
+    }
+    if (child !== "JournalEntryPage") return;
+    const page = find(entry.pages, childId);
+    if (page && view(page)) return target(page, "journal");
+  } else if (type === "Item" && !child) return target(find(game.items, id), "item");
+  else if (type === "Scene" && !child) {
+    const scene = find(game.scenes, id);
+    return target(scene, "scene", !gm && scene?.navName ? scene.navName : scene?.name);
+  }
+}
+
+function itemBody(item, resolve) {
+  const system = item.system ?? {};
+  const description = typeof system.description === "string" ? system.description : system.description?.value;
+  const body = journalBody(description, false, true, resolve);
+  // Use only public, recognizable display values. Do not stringify system
+  // objects, alternate descriptions, rules, GM notes, formulas or flags.
+  const details = [];
+  const scalar = field => field?.value ?? field;
+  const numeric = value => Number.isFinite(value) && value >= 0;
+  function detail(title, value) {
+    const text = label(numeric(value) ? String(value) : value, 320);
+    if (text && !enrich.test(text)) details.push({ label: title, value: text });
+  }
+  detail("Type", item.type);
+  detail("Level", scalar(system.level));
+  detail("Rarity", scalar(system.rarity) ?? system.traits?.rarity);
+  detail("Category", scalar(system.category));
+  const traits = scalar(system.traits);
+  if (Array.isArray(traits)) detail("Traits", traits.slice(0, 24).map(t => label(t, 80)).filter(Boolean).join(", "));
+  detail("Quantity", scalar(system.quantity));
+  detail("Usage", scalar(system.usage));
+  detail("Bulk", scalar(system.bulk));
+  const weight = scalar(system.weight);
+  if (numeric(weight)) detail("Weight", [weight, label(system.weight?.units, 20)].join(" "));
+  const price = scalar(system.price);
+  if (numeric(price)) detail("Price", [price, label(system.price?.denomination, 20)].join(" "));
+  else detail("Price", ["pp", "gp", "ep", "sp", "cp"].filter(k => numeric(price?.[k]) && price[k] > 0)
+    .map(k => price[k] + " " + k).join(", "));
+  if (details.length) body.details = details;
+  return body;
+}
+
+async function inspect(gm, uuid, rich = false, revision = (doc, managed) => digest(version(doc, managed))) {
   const players = gm ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   // For a single read inspect only its carrier and related records.
@@ -196,9 +404,8 @@ async function inspect(gm, uuid) {
   const map = uuid?.startsWith("Scene.");
   let truncated = false, bytes = 0;
   function add(doc, kind, parent = "", name = doc.name) {
-    if (!permitted(doc, gm)) return;
-    name = label(name);
-    if (!name || enrich.test(name) || (kind === "item" && !gm && !identified(doc))) return;
+    name = readableName(doc, gm, kind, name);
+    if (!name) return;
     let audience = null;
     if (gm && kind === "journal") {
       if (!writable.has(doc.parent)) writable.set(doc.parent, handouts(doc.parent));
@@ -260,15 +467,23 @@ async function inspect(gm, uuid) {
     const record = rows.get(uuid);
     if (!record) return fail("denied");
     const { row, doc, pins } = record;
-    const body = row.kind === "journal" ? journalBody(doc.text?.content, gm && !row.subtype) :
-      { text: row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
-    row.revision = await digest(version(doc, row.managed));
+    // Reuse a checked target only during this synchronous read.
+    const targets = new Map();
+    const resolve = id => {
+      if (!targets.has(id)) targets.set(id, resolveLink(id, gm, view));
+      return targets.get(id);
+    };
+    let body;
+    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !row.subtype, rich, resolve);
+    else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, resolve);
+    else body = { text: row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
+    row.revision = await revision(doc, row.managed);
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
   const docs = Array.from(rows.values());
   for (let offset = 0; offset < docs.length; offset += 128) {
     await Promise.all(docs.slice(offset, offset + 128).map(async ({ row, doc }) => {
-      row.revision = await digest(version(doc, row.managed));
+      row.revision = await revision(doc, row.managed);
     }));
   }
   return { op: "list", world: game.world.id, user: game.user.id, name: label(game.user.name, 100) || game.user.id,
@@ -378,14 +593,14 @@ async function publish(request, active, signal) {
 // Browser session IDs are scoped to this relay socket. An earlier async
 // review, read or list can never respond to a replacement desktop.
 export class Library {
-  constructor(socket, gm, verifier) {
+  constructor(socket, gm, verifier, observe) {
     this.socket = socket;
     this.gm = gm;
     this.verifier = verifier;
     this.user = game.user.id;
     this.world = game.world.id;
+    this.observe = observe;
     this.epoch = 0;
-    this.lastVisibility = this.visibility();
   }
 
   valid() {
@@ -398,6 +613,9 @@ export class Library {
   close() {
     this.current?.abort();
     this.current = this.session = undefined;
+    this.stopObserving?.();
+    this.stopObserving = this.revisions = this.lastVisibility = undefined;
+    this.pendingVisibility = false;
     clearTimeout(this.refresh);
     this.refresh = undefined;
   }
@@ -405,42 +623,84 @@ export class Library {
   visibility() {
     if (this.gm) return "";
     const scene = globalThis.canvas?.scene;
-    return Array.from(scene?.notes ?? []).filter(n => !n.hidden && n.object?.isVisible && !n.object.isFilteredOut)
-      .map(n => n.uuid).join(",");
+    const visible = [];
+    for (const n of scene?.notes ?? []) {
+      if (n.hidden || !n.entryId || !n.pageId) continue;
+      const pin = n.object;
+      if (pin?.isVisible === true && !pin.isFilteredOut) visible.push(n.uuid);
+    }
+    return visible.join(",");
   }
 
   checkVisibility() {
     if (!this.session || this.gm) return;
+    // sightRefresh can fire every frame. Only inspect pins once per burst,
+    // or before returning a snapshot that might now contain hidden pins.
+    this.pendingVisibility = true;
+    this.scheduleRefresh();
+  }
+
+  flushVisibility() {
+    if (!this.pendingVisibility) return;
+    this.pendingVisibility = false;
     const state = this.visibility();
     if (state === this.lastVisibility) return;
     this.lastVisibility = state;
-    this.invalidate();
+    this.epoch++;
   }
 
   invalidate() {
     if (!this.valid()) return this.socket.close();
     if (!this.session) return;
     this.epoch++;
+    this.scheduleRefresh();
+  }
+
+  scheduleRefresh() {
     // Coalesce embedded-document and canvas changes in one Foundry update.
     if (this.refresh) return;
     this.refresh = setTimeout(() => {
       this.refresh = undefined;
-      if (this.session && this.valid()) this.send({ invalidate: true });
+      if (!this.session) return;
+      if (!this.valid()) return this.socket.close();
+      this.flushVisibility();
+      if (this.sentEpoch === this.epoch) return;
+      this.sentEpoch = this.epoch;
+      this.send({ invalidate: true });
     }, 100);
+  }
+
+  // Rebuild access and metadata on every request. Reuse only hashes of the
+  // exact non-content revision input. Never cache handout text or ownership.
+  async revision(doc, managed) {
+    const input = version(doc, managed);
+    if (managed) return digest(input);
+    const revisions = this.revisions;
+    const cached = revisions.get(doc);
+    if (cached?.input === input) return cached.hash;
+    const hash = await digest(input);
+    revisions.set(doc, { input, hash });
+    return hash;
   }
 
   send(payload) {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close }) {
+  async handle({ session, request, close, rich }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
       return;
     }
-    if (!session || this.current || !request) return this.socket.close();
-    this.session = session;
+    if (!session || this.current || !request || (this.session && this.session !== session)) return this.socket.close();
+    if (!this.session) {
+      this.session = session;
+      this.revisions = new WeakMap();
+      this.sentEpoch = this.epoch;
+      this.lastVisibility = this.visibility();
+      this.stopObserving = this.observe?.(this);
+    }
     this.current = new AbortController();
     const signal = this.current.signal, epoch = this.epoch;
     const active = () => !signal.aborted && this.valid();
@@ -448,17 +708,28 @@ export class Library {
     try {
       if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
       else if (request.op === "list" || (request.op === "read" && UUID.test(request.uuid))) {
-        response = await inspect(this.gm, request.uuid);
+        response = await inspect(this.gm, request.uuid, rich === 1, (doc, managed) => {
+          if (signal.aborted || this.epoch !== epoch) throw Error();
+          return this.revision(doc, managed);
+        });
+        if (signal.aborted) return;
+        this.flushVisibility();
         if (!active() || this.epoch !== epoch) response = fail("denied");
       } else response = fail("denied");
     } catch {
-      response = fail("unavailable");
+      response = fail(this.epoch !== epoch ? "denied" : "unavailable");
     }
     if (signal.aborted) return;
     if (!this.valid()) return this.socket.close();
     this.current = undefined;
     let encoded = JSON.stringify(response);
-    if (encoder.encode(encoded).length > SIZE) encoded = JSON.stringify(fail("unavailable"));
+    if (encoder.encode(encoded).length > SIZE) {
+      if (response.doc?.blocks) {
+        delete response.doc.blocks;
+        encoded = JSON.stringify(response);
+      }
+      if (encoder.encode(encoded).length > SIZE) encoded = JSON.stringify(fail("unavailable"));
+    }
     // The v1 module socket has a 64 KiB limit, including JSON escaping.
     for (let offset = 0; offset < encoded.length;) {
       let end = Math.min(encoded.length, offset + 8192);

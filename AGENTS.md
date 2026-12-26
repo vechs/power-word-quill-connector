@@ -21,6 +21,7 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 - Keep Foundry permission checks in `module/library.mjs`. Recheck user, parent, document and page access on each read. Avoid raw system data, HTML, player secrets or hidden notes. Only the active full GM can publish, with explicit review in Foundry, a validated audience, escaped text and a fresh revision for updates to managed pages. Test role changes, disconnects, native edits, permission loss, removed recipients and concurrent public events. Keep the package script's module list current.
 
 - Detect Monk’s Enhanced Journal at runtime. Keep its narrative pages read-only alongside native entries. Test stored text, runtime and parent types, disabled modules, player restrictions, hidden descriptions, special sheets and converted handouts. Include only allowlisted `subtype` values on enhanced journals. Never send enhanced secrets or plugin-specific fields.
+- Send bounded formatting blocks and public identified item details only on a protocol 2 read with the relay’s `rich: 1` capability. Keep a plain-text fallback. Do not enrich, render or transmit raw HTML, evaluate expressions or resolve packs. Check the full permission chain for every world link. Scope library listeners to active readers, batch pin checks and never cache authorisation decisions.
 
 ## Checks and releases
 

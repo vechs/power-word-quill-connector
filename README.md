@@ -204,9 +204,13 @@ The desktop library requires the connector and relay at **v0.2.5** or later and 
 3. Keep the paired Foundry tab open. Connect to the world library on the desktop. Recording and public event subscriptions are independent.
 4. To revoke access, clear **Allow desktop library** and choose **Save and connect**. Closing the paired tab, losing its connection or rotating a player token also closes the corresponding reader. Previously imported local copies remain on the desktop.
 
-The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, compendiums, map images, raw sheets, stats and roll expressions stay out of player responses. Only simple journal text and formatting are supported. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
+The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, compendiums, map images, raw sheets, actor statistics and roll expressions stay out of player responses. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
 
-Actor and item summaries link readable inventory and carriers. Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
+Update the module, relay and desktop together for formatted pages and item descriptions. The original v0.2.5 library uses plain text. When the relay advertises `rich: 1` on reads, the module can send headings, styled text, lists, quotes, tables, dividers and links as structured data. PWQ asks before opening external HTTPS links. World links require a fresh grant on the target. Compendium labels stay inert. Large layouts fall back to plain text.
+
+Actor and item summaries link readable inventory and carriers. Identified items can include a public description, type, level, rarity, category, traits, quantity, usage, bulk, weight and price where supported. GM notes, hidden item descriptions, formulas and raw system objects stay in Foundry.
+
+Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
 
 ### Optional Monk’s Enhanced Journal
 
@@ -214,7 +218,7 @@ The connector detects [Monk’s Enhanced Journal](https://github.com/ironmonk108
 
 | Sheet | Available in the library |
 | --- | --- |
-| Text and image journal, person, place, point of interest, organization, event, quest | Title and visible description text only |
+| Text and image journal, person, place, point of interest, organization, event, quest | Title and visible formatted description |
 | Encounter, shop, loot, list, picture, slideshow, unknown or conflicting types | Excluded |
 
 Hidden description tabs stay hidden. The connector omits secret sections on enhanced pages even for the GM. It never imports per-user notes, objectives, rewards, relationships, alternate content, attributes or flags. Native handouts remain available in the same world. Converting a managed journal or one of its pages to an enhanced sheet prevents further writes to that journal.

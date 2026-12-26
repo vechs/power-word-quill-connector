@@ -52,6 +52,41 @@ class Configuration(unittest.TestCase):
             for patch in [{"managed": True}, {"subtype": "shop"}, {"secret": "Secret"}, {"flags": {}}]:
                 self.assertFalse(valid_document({**page, **patch}, gm, detail=True))
 
+    def test_library_read_allows_only_bounded_description_data(self):
+        item = {"uuid": "Actor.guard.Item.key", "kind": "item", "name": "Key", "parent": "Guard",
+                "revision": "0" * 64, "managed": False, "access": "observer", "links": [],
+                "audience": []}
+        run = {"text": "Archive", "bold": True, "href": "https://example.org/guide#archive"}
+        blocks = [{"kind": "heading", "level": 2, "runs": [run]}, {"kind": "rule"},
+                  {"kind": "bullet", "level": 0, "runs": [{"text": "Key", "uuid": item["uuid"]}]},
+                  {"kind": "number", "level": 1, "number": 3, "runs": [{"text": "Gate", "link": True}]},
+                  {"kind": "table", "rows": [[{"header": True, "runs": [run]}, {"runs": []}]]}]
+        details = [{"label": "Quantity", "value": "2"}]
+        page = {**item, "text": "Archive", "secret": "", "blocks": blocks, "details": details}
+        journal = {**page, "kind": "journal", "uuid": "JournalEntry.a.JournalEntryPage.b"}
+        self.assertFalse(valid_document(journal, True, detail=True))
+        del journal["details"]
+        for gm in [False, True]:
+            self.assertTrue(valid_document(page, gm, detail=True))
+            self.assertTrue(valid_document(journal, gm, detail=True))
+            self.assertFalse(valid_document({**item, "blocks": blocks}, gm))
+            self.assertFalse(valid_document({**item, "details": details}, gm))
+            for patch in [{"secret": "hidden"}, {"details": details * 25},
+                          {"details": [{"label": "Level", "value": "9", "system": {}}]},
+                          {"blocks": [{"kind": "heading", "level": True, "runs": []}]},
+                          {"blocks": [{"kind": "table", "rows": [[{"runs": []}] * 25]}]},
+                          {"blocks": [{"kind": "rule"}] * 2049},
+                          {"blocks": [{"kind": "paragraph", "runs": [run] * 1024}] * 17},
+                          {"blocks": [{"kind": "html", "runs": [run]}]}]:
+                self.assertFalse(valid_document({**page, **patch}, gm, detail=True))
+        for unsafe in [{"onclick": "action"}, {"bold": 1}, {"uuid": "Compendium.private.x"},
+                       {"uuid": "Actor.guard", "link": True}, {"text": "a\x00b"},
+                       *[{"href": url} for url in ["javascript:void(0)", "https://127.0.0.1",
+                           "https://local.lan", "https://u:p@example.org", "https://example.org/?k=v",
+                           "https://example.org:99999", "https://["]]]:
+            block = {"kind": "paragraph", "runs": [{"text": "Visit", **unsafe}]}
+            self.assertFalse(valid_document({**page, "blocks": [block]}, False, detail=True))
+
     def test_multi_world_and_legacy(self):
         cfg = self.read(f"worlds:\n  - world: game\n    gm_secret: '{GM}'\n  - world: table\n    gm_secret: '{SECOND_GM}'\n")
         self.assertEqual([w.world for w in cfg.worlds], ["game", "table"])
@@ -103,7 +138,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(limits.source(request), "127.0.0.1")
 
 
-class Session(unittest.IsolatedAsyncioTestCase):
+class RelayFixture(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
@@ -194,6 +229,8 @@ class Session(unittest.IsolatedAsyncioTestCase):
         reader = await self.library(ONE)
         return gm, publisher, reader
 
+
+class Session(RelayFixture):
     async def test_private_library_is_separate_from_events_and_revoked(self):
         await self.library(ONE, 503)
         await self.library(ONE, 426, protocol="1")
@@ -204,6 +241,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         await reader.send_json({"op": "list"})
         req = await publisher.receive_json(timeout=2)
         self.assertEqual(req["request"], {"op": "list"})
+        self.assertNotIn("rich", req)
         self.assertNotIn("listening", req)
         envelope = {"library": 2, "session": req["session"]}
         answer = {"op": "list", "world": "game", "user": "a", "name": "Harbour",
@@ -219,6 +257,16 @@ class Session(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await reader.receive_json(timeout=2), {"op": "error", "code": "denied"})
         await reader.send_json({"op": "read", "uuid": "Compendium.secrets"})
         self.assertEqual((await reader.receive_json(timeout=2))["code"], "invalid")
+        await reader.send_json({"op": "read", "uuid": "Item.key"})
+        req = await publisher.receive_json(timeout=2)
+        self.assertEqual(req["rich"], 1)
+        self.assertEqual(req["request"], {"op": "read", "uuid": "Item.key"})
+        # Existing modules answer without a structured body.
+        answer = {"op": "read", "doc": {"uuid": "Item.key", "kind": "item", "name": "Key",
+                  "parent": "", "revision": "0" * 64, "managed": False, "access": "observer",
+                  "links": [], "audience": [], "text": "", "secret": ""}}
+        await publisher.send_json({**envelope, "chunk": json.dumps(answer), "last": True})
+        self.assertEqual(await reader.receive_json(timeout=2), answer)
         recorder = await self.desktop(ONE)
         self.assertTrue((await publisher.receive_json(timeout=2))["listening"])
         await publisher.send_json(EVENT)
