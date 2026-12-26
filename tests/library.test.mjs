@@ -525,3 +525,50 @@ test("system stat adapters are numeric and limited to the appropriate game and g
     delete item.system.identified;
   }
 });
+
+test("relative, classic and embedded journal links require a visible target and never execute embeds", async () => {
+  const { game, journal, page, hidden, run } = fixture();
+  const sibling = documentOf(journal.uuid + ".JournalEntryPage.next", "Ferry", 2,
+    { parent: journal, type: "text", text: { content: "Body" } });
+  journal.pages.push(sibling);
+  const parsed = [];
+  foundry.utils = { fromUuidSync(id, { relative }) {
+    parsed.push(id);
+    assert.equal(relative, page);
+    return id === ".next" ? sibling : hidden;
+  } };
+  markup(element("P", [
+    leaf("Read @UUID[.next#arrival], @UUID[.gm]{Secret}, @Actor[sailor] and @Embed[Item.key]. "),
+    element("A", [leaf("Island")], { "data-type": "Scene", "data-id": "island" }),
+    leaf(" @UUID[.Actor.sailor.Item.private]{Secret} @Embed[Item.key inline]{Private} @Macro[payload]{Execute}"),
+    element("A", [leaf("Hidden")], { "data-type": "Item", "data-id": "hint" }),
+    element("A", [leaf("Mixed")], { "data-uuid": "Item.key", "data-pack": "other.pack" })
+  ]));
+  const read = { op: "read", uuid: page.uuid };
+  const { doc } = await run(read);
+  assert.deepEqual(parsed, [".next", ".gm"]);
+  assert.deepEqual(doc.blocks[0].runs.filter(row => row.uuid).map(row => row.uuid),
+    [sibling.uuid, "Actor.sailor", "Item.key", "Scene.island"]);
+  assert.doesNotMatch(JSON.stringify(doc), /Secret|Private|Execute|Hidden|Mixed/);
+  sibling.visible = false;
+  game.items[0].system = { identified: false };
+  const changed = await run(read);
+  assert.doesNotMatch(JSON.stringify(changed), /Ferry|Copper key/);
+  parsed.length = 0;
+  const copy = await run(read, 1, { sync: 1, snapshot: 1 });
+  assert.deepEqual(parsed, []);
+  assert.doesNotMatch(JSON.stringify(copy.doc.blocks), /uuid|Island|Sailor/);
+});
+
+test("captions and definition lists render without images, embedded media or hidden wrappers", () => {
+  fixture();
+  markup(element("FIGURE", [element("IMG", [], { src: "https://invalid.test/private" }),
+    element("FIGCAPTION", [leaf("View from the pier")])]),
+    element("DL", [element("DT", [leaf("Bow")]), element("DD", [leaf("Front of a vessel")])]),
+    element("FIGURE", [leaf("Secret")], { class: "gm-only" }));
+  assert.deepEqual(journalBody("body", false, true).blocks, [
+    { kind: "paragraph", runs: [{ text: "View from the pier", italic: true }] },
+    { kind: "paragraph", runs: [{ text: "Bow", bold: true }] },
+    { kind: "quote", runs: [{ text: "Front of a vessel" }] }
+  ]);
+});

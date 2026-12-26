@@ -60,10 +60,11 @@ function identified(item) {
     (item.system?.identification === undefined || item.system.identification?.status === "identified");
 }
 
-const blockTags = new Set("P DIV H1 H2 H3 H4 H5 H6 BR UL OL LI BLOCKQUOTE HR TABLE THEAD TBODY TFOOT TR TH TD PRE SECTION".split(" "));
-const inlineTags = new Set("STRONG B I EM U S STRIKE DEL SUP SUB CODE SPAN A".split(" "));
+const blockTags = new Set("P DIV H1 H2 H3 H4 H5 H6 BR UL OL LI BLOCKQUOTE HR TABLE THEAD TBODY TFOOT TR TH TD PRE SECTION FIGURE FIGCAPTION CAPTION DL DT DD".split(" "));
+const inlineTags = new Set("STRONG B I EM U S STRIKE DEL SUP SUB CODE KBD MARK SPAN A".split(" "));
 const marks = { STRONG: "bold", B: "bold", I: "italic", EM: "italic", U: "underline",
-  S: "strike", STRIKE: "strike", DEL: "strike", CODE: "code", PRE: "code" };
+  S: "strike", STRIKE: "strike", DEL: "strike", CODE: "code", PRE: "code", KBD: "code",
+  DT: "bold", MARK: "bold", FIGCAPTION: "italic", CAPTION: "italic" };
 const linkAttrs = new Set("href target rel title data-uuid data-type data-id data-pack data-anchor data-link data-tooltip-text draggable".split(" "));
 const tableTags = new Set("TABLE TR TH TD".split(" "));
 const dimensions = /^(?:width|height|font-size):\s*[1-9]\d*(?:\.\d+)?(?:px|pt|em|rem|%)$/;
@@ -107,17 +108,36 @@ function webLink(value) {
   } catch { return; }
 }
 
+// Classic entity anchors and tokens sometimes carry a type and ID instead
+// of a UUID. Only translate exact IDs of supported top-level world records.
+// Never guess by name or reinterpret a pack ID as a world ID.
+function classicLink(type, id) {
+  if (["Actor", "Item", "Scene", "JournalEntry"].includes(type) &&
+      typeof id === "string" && ID.test(id)) return type + "." + id;
+}
+
 // Keep an explicit label inert unless the reader has already opened that
 // pack and the current index target is still readable. Never load a link.
-function documentLink(id, resolve) {
+function documentLink(id, resolve, page) {
   const target = id.split("#", 1)[0];
+  // Limit relative lookups to siblings in this same world journal. A
+  // synchronous Foundry lookup is only a hint, never a permission grant.
+  if (page?.documentName === "JournalEntryPage" && !page.inCompendium &&
+      /^\.(?:JournalEntryPage\.)?[a-zA-Z0-9_-]{1,64}$/.test(target)) {
+    let sibling;
+    try { sibling = foundry.utils?.fromUuidSync(target, { relative: page }); }
+    catch { return; }
+    if (sibling?.parent !== page.parent || sibling?.documentName !== "JournalEntryPage" ||
+        !ID.test(sibling.id) || sibling.uuid !== page.parent.uuid + ".JournalEntryPage." + sibling.id) return;
+    return resolve(sibling.uuid);
+  }
   if (target.startsWith("Compendium.")) return resolve(target) ?? { link: true };
   if (UUID.test(target)) return resolve(target);
 }
 
 // Inert templates never join the live DOM or fetch assets. Derive both the
 // plain projection and the optional bounded layout from the same visible runs.
-export function journalBody(content, gm, rich = false, resolve = () => undefined) {
+export function journalBody(content, gm, rich = false, resolve = () => undefined, page) {
   if (!content || typeof content !== "string" || content.length > SIZE) return { text: "", secret: "" };
   const template = document.createElement("template");
   template.innerHTML = content;
@@ -160,8 +180,12 @@ export function journalBody(content, gm, rich = false, resolve = () => undefined
       offset = match.index + match[0].length;
       // A snapshot has no resolver. A reference must not persist a target's
       // name after its own access is revoked independently of this page.
-      if (!resolve || match[1] !== "UUID" || ctx.secret || ctx.style.uuid || ctx.style.href || ctx.style.link) continue;
-      const dest = documentLink(match[2], resolve);
+      if (!resolve || ctx.secret || ctx.style.uuid || ctx.style.href || ctx.style.link) continue;
+      // Render a bare embed as a checked link. Never execute it, fetch its
+      // assets, expand nested data or pass through its arguments.
+      const id = match[1] === "UUID" || match[1] === "Embed" ? match[2] : classicLink(match[1], match[2]);
+      if (!id || (match[1] === "Embed" && !UUID.test(id))) continue;
+      const dest = documentLink(id, resolve, page);
       if (!dest) continue;
       const { name, ...link } = dest;
       const title = match[3]?.trim() || name;
@@ -189,9 +213,12 @@ export function journalBody(content, gm, rich = false, resolve = () => undefined
     if (block) flush(ctx);
     const next = { ...ctx, secret: ctx.secret || secret, style: { ...ctx.style, ...style } };
     if (tag === "A") {
-      const id = node.getAttribute("data-uuid"), pack = node.getAttribute("data-pack");
-      if (id || pack) {
-        const dest = resolve && !next.secret && (id ? documentLink(id, resolve) : { link: true });
+      const pack = node.getAttribute("data-pack");
+      const id = node.getAttribute("data-uuid") ||
+        (!pack && classicLink(node.getAttribute("data-type"), node.getAttribute("data-id")));
+      if (id || pack || node.getAttribute("data-id")) {
+        if (pack && id && !id.startsWith("Compendium.")) return;
+        const dest = resolve && !next.secret && (id ? documentLink(id, resolve, page) : pack && { link: true });
         if (!dest) return;
         if (dest.uuid) next.style.uuid = dest.uuid;
         else next.style.link = true;
@@ -201,7 +228,7 @@ export function journalBody(content, gm, rich = false, resolve = () => undefined
         if (resolve) next.style.href = href;
       }
     } else if (/^H[1-6]$/.test(tag)) next.block = { kind: "heading", level: Number(tag[1]) };
-    else if (tag === "BLOCKQUOTE") next.block = { kind: "quote" };
+    else if (tag === "BLOCKQUOTE" || tag === "DD") next.block = { kind: "quote" };
     else if (tag === "HR" && !next.secret && !next.cell) add({ kind: "rule" });
     else if (tag === "UL" || tag === "OL") {
       const start = Number(node.getAttribute("start"));
@@ -610,7 +637,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const { row, doc } = record;
     let body, selectedLevel, pins = record.pins;
     const links = snapshot ? null : resolve;
-    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links);
+    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links, doc);
     else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
     else body = { text: row.links.map(id => pins ? resolve(id).name : rows.get(id).row.name).join("\n"), secret: "" };
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
