@@ -120,6 +120,21 @@ function project(pack, info, gm) {
   return { input, versions, docs, truncated };
 }
 
+// An async digest can cross a grant, identity, ordering or identification
+// change. Compare the exact version inputs in order without encoding a second
+// copy of the full directory. Truncated packs need their byte boundary checked.
+function stillMatches(pack, info, gm, projection) {
+  if (projection.truncated) return project(pack, info, gm).input === projection.input;
+  const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
+  let i = 0;
+  for (const [key, entry] of pack.index.entries()) {
+    if (entry?._id !== key) continue;
+    const row = entryRow(pack, info, entry, gm, ownsPack);
+    if (row && version(row, entry) !== projection.versions[i++]) return false;
+  }
+  return i === projection.versions.length;
+}
+
 function childOf(child, parent, type, gm) {
   return child?.parent === parent && child.documentName === type && typeof child.id === "string" && ID.test(child.id) &&
     child.uuid === `${parent.uuid}.${type}.${child.id}` && granted(child, gm);
@@ -171,7 +186,8 @@ function journal(doc, gm, rich, view, resolve, layout) {
     ...(layout && rich && pages.length > 1 ? { pages } : {}) };
 }
 
-export async function inspectPack(gm, request, opened, rich = true, active = () => true, snapshotIndexes, layout = false) {
+export async function inspectPack(gm, request, opened, rich = true, active = () => true,
+    { indexes, layout = false, snapshot = false } = {}) {
   const target = request.op === "read" ? parse(request.uuid) : undefined;
   const id = request.op === "pack" ? request.pack : target?.pack;
   if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
@@ -187,17 +203,19 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
 
   const fields = ["name", "ownership", "_stats.modifiedTime"];
   if (info.kind === "item") fields.push("system.identified", "system.identification.status");
-  // A background index request has already populated these fields for
-  // the following reads. Reuse Foundry's current index object, never a
-  // cached access decision. Replacements and invalidations re-fetch it.
-  if (!target || !pack.index || snapshotIndexes?.get(pack) !== pack.index) {
+  // Live and background reads can use Foundry's current index after a
+  // complete projection. Remember only object identity, never a grant.
+  // Requests to revalidate a directory always ask Foundry for its fields.
+  if (!target || !pack.index || indexes?.get(pack) !== pack.index) {
     await pack.getIndex({ fields });
     if (!valid()) return denied();
   }
 
+  const populated = pack.index;
   if (!target) {
-    const { input, versions, docs, truncated } = project(pack, info, gm);
-    const revision = await digest(input);
+    const projection = project(pack, info, gm);
+    const { versions, docs, truncated } = projection;
+    const revision = await digest(projection.input);
     if (!valid()) return denied();
     const unchanged = revision === request.revision;
     if (!unchanged) {
@@ -207,9 +225,8 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
         hashes.forEach((hash, j) => { docs[i + j].revision = hash; });
       }
     }
-    // An async digest can cross an ownership or identification change.
-    if (project(pack, info, gm).input !== input) return denied();
-    snapshotIndexes?.set(pack, pack.index);
+    if (pack.index !== populated || !stillMatches(pack, info, gm, projection)) return denied();
+    indexes?.set(pack, populated);
     return { op: "pack", pack: id, revision, unchanged, docs: unchanged ? [] : docs, truncated };
   }
 
@@ -219,7 +236,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   const input = version(row, entry);
   const [doc, revision] = await Promise.all([pack.getDocument(target.id), digest(input)]);
   const { OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
-  if (!valid() || !doc || doc.uuid !== row.uuid || doc.id !== target.id || doc.documentName !== target.type ||
+  if (!valid() || pack.index !== populated || !doc || doc.uuid !== row.uuid || doc.id !== target.id || doc.documentName !== target.type ||
       doc.pack !== id || !doc.inCompendium || !granted(doc, gm, row.access === "owner" ? OWNER : OBSERVER) ||
       title(doc.name) !== row.name ||
       (row.kind === "item" && !publicItem(doc))) return denied();
@@ -228,13 +245,13 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
       fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();
   row.revision = revision;
   const view = journalView(gm);
-  const resolve = snapshotIndexes ? null :
+  const resolve = snapshot ? null :
     uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
   let body;
-  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve, layout && !snapshotIndexes);
+  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve, layout && !snapshot);
   else if (row.kind === "actor") {
     body = inventory(doc, gm);
-    if (rich && layout && !snapshotIndexes && (gm || row.access === "owner")) body.details = actorDetails(doc);
+    if (rich && layout && !snapshot && (gm || row.access === "owner")) body.details = actorDetails(doc);
   } else {
     body = itemBody(doc, resolve);
     if (!rich) body = { text: body.text, secret: "" };

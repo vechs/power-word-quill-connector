@@ -291,6 +291,50 @@ function bridge() {
   return { item, list, page, pack, library, calls, send, frames };
 }
 
+test("live pack navigation reuses the current index but refreshes each grant and body", async () => {
+  const { item, list, pack, library, calls, send } = bridge();
+  const indexes = () => calls.filter(([, fields]) => Array.isArray(fields)).length;
+  const bodies = () => calls.filter(([, key]) => key === item.id).length;
+  await send({ op: "list" });
+  const index = await send(list);
+  for (let i = 0; i < 20; i++) assert.equal((await send(read(item))).doc.uuid, item.uuid);
+  assert.equal(indexes(), 1);
+  assert.equal(bodies(), 20);
+  pack.index.get(item.id).ownership = { default: 0 };
+  assert.deepEqual(await send(read(item)), denied);
+  assert.equal(bodies(), 20);
+  pack.index.get(item.id).ownership.default = 2;
+  pack.index = new Map(pack.index);
+  assert.equal((await send(read(item))).doc.uuid, item.uuid);
+  assert.equal(indexes(), 2);
+  assert.equal((await send({ ...list, revision: index.revision })).unchanged, true);
+  assert.equal(indexes(), 3);
+  library.invalidate();
+  await send(read(item));
+  assert.equal(indexes(), 4);
+  library.close();
+});
+
+test("a pack change during an async validator cannot confirm a stale cache hit", async () => {
+  const { pack, list, send } = bridge();
+  const cached = await send(list);
+  for (const change of ["insert", "remove", "rename", "role", "hide", "replace"]) {
+    const old = new Map(pack.index);
+    const pending = send({ ...list, revision: cached.revision });
+    await Promise.resolve();
+    const entry = pack.index.get("key");
+    if (change === "insert") pack.index.set("other", { _id: "other", name: "Other" });
+    if (change === "remove") pack.index.delete("key");
+    if (change === "rename") pack.index.set("key", { ...entry, name: "Changed" });
+    if (change === "role") pack.level = 3;
+    if (change === "replace") pack.index = new Map(pack.index);
+    if (change === "hide") pack.index.set("key", { ...entry, visible: false });
+    assert.deepEqual(await pending, denied, change);
+    pack.index = old;
+    pack.level = 2;
+  }
+});
+
 test("background copies use one current pack index, preserve navigation and recheck each grant", async () => {
   const { item, list, page, pack, library, calls, send } = bridge();
   const background = request => send(request, 1, "first", 1);
@@ -376,6 +420,6 @@ test("negotiated pack page indexes count only permitted headings in book order",
   const book = addDoc("volume", "Volume");
   book.pages = [3, 1, 2].map(sort => documentOf(book.uuid + ".JournalEntryPage.p" + sort,
     "Page " + sort, 2, { parent: book, sort, visible: sort !== 2, type: "text", text: { content: "Body" } }));
-  const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, undefined, true);
+  const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, { layout: true });
   assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["Page 1", "Page 3"]);
 });

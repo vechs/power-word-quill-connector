@@ -806,7 +806,7 @@ export class Library {
     this.current = this.session = undefined;
     this.stopObserving?.();
     this.stopObserving = this.revisions = this.lastVisibility = undefined;
-    this.snapshotIndexes = undefined;
+    this.packIndexes = undefined;
     this.snapshot = this.dirty = this.opened = this.seq = undefined;
     this.incremental = this.fullPending = false;
     this.pendingVisibility = false;
@@ -865,7 +865,7 @@ export class Library {
     if (this.incremental) {
       this.snapshot = undefined;
       this.opened = new Set();
-      this.snapshotIndexes = undefined;
+      this.packIndexes = undefined;
       this.dirty.clear();
       this.sentEpoch = this.epoch;
       if (!this.fullPending) this.send({ invalidate: true });
@@ -926,7 +926,7 @@ export class Library {
     this.incremental = sync === 1;
     if (this.incremental) this.opened ??= new Set();
     else {
-      this.snapshot = this.opened = this.snapshotIndexes = undefined;
+      this.snapshot = this.opened = this.packIndexes = undefined;
       this.dirty.clear();
     }
     this.current = new AbortController();
@@ -949,7 +949,7 @@ export class Library {
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
         response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
-          snapshot ? (this.snapshotIndexes ??= new WeakMap()) : undefined, extended);
+          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended });
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
@@ -1004,7 +1004,7 @@ export class Library {
       if (response.op === "delta") delta.commit();
       else {
         this.opened.clear();
-        this.snapshotIndexes = undefined;
+        this.packIndexes = undefined;
         this.snapshot = response.truncated ? undefined : indexRows(response.docs);
       }
       this.seq = response.seq;
