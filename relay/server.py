@@ -269,7 +269,7 @@ def sequence(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def valid_request(data, sync=False):
+def valid_request(data, sync=False, levels=False):
     if type(data) is not dict:
         return False
     if data == {"op": "list"}:
@@ -281,6 +281,8 @@ def valid_request(data, sync=False):
                 type(data["pack"]) is str and PACK_ID.fullmatch(data["pack"]) and
                 ("revision" not in data or type(data["revision"]) is str and HEX.fullmatch(data["revision"])))
     if data.get("op") == "read":
+        if levels and set(data) == {"op", "uuid", "level"}:
+            return valid_uuid(data["uuid"], "scene") and valid_id(data["level"])
         return set(data) == {"op", "uuid"} and (valid_uuid(data["uuid"]) or sync and pack_uuid(data["uuid"]))
     if data.get("op") != "publish" or set(data) != {"op", "name", "text", "audience", "uuid", "revision"}:
         return False
@@ -379,7 +381,7 @@ def scene_png(text):
             all(1 <= int.from_bytes(data[i:i + 4], "big") <= 2048 for i in (16, 20)))
 
 
-def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False):
+def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "subtype" in doc:
         keys.add("subtype")
@@ -409,6 +411,17 @@ def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False
                             valid_text(d["label"], 80) and valid_text(d["value"], 320) for d in details)):
                 return False
         if type(doc) is dict and doc.get("kind") == "scene":
+            if "level" in doc or "levels" in doc:
+                options = doc.get("levels")
+                if (not layout or not levels or not gm or type(options) is not list or
+                        not 1 <= len(options) <= 64 or
+                        not all(type(item) is dict and set(item) == {"id", "name"} and
+                                valid_id(item["id"]) and valid_text(item["name"], 160) for item in options)):
+                    return False
+                ids = {item["id"] for item in options}
+                if len(ids) != len(options) or not valid_id(doc.get("level")) or doc["level"] not in ids:
+                    return False
+                keys.update(("level", "levels"))
             if "map" in doc:
                 if not layout or not gm or not scene_png(doc["map"]):
                     return False
@@ -491,7 +504,9 @@ def valid_response(data, request, world, user, gm, sync=False):
         match = sync and PACK_UUID.fullmatch(request["uuid"])
         return (set(data) == {"op", "doc"} and data["op"] == "read" and
                 valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None,
-                               layout=bool(request.get("layout") and not request.get("snapshot"))) and
+                               layout=bool(request.get("layout") and not request.get("snapshot")),
+                               levels=request.get("levels", False)) and
+                ("level" not in request or data["doc"].get("level") == request["level"]) and
                 data["doc"]["uuid"] == request["uuid"])
     if request["op"] == "pack":
         return sync and valid_pack(data, request)
@@ -743,7 +758,7 @@ class Library:
             self.invalidated = False
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws, sync=False, current=None, layout=False):
+    async def serve(self, ws, sync=False, current=None, layout=False, levels=False):
         self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
@@ -762,7 +777,8 @@ class Library:
                     if request["op"] in ("plan", "error"):
                         await self.forward(request)
                         continue
-                if not valid_request(request, self.sync):
+                allow_levels = self.gm and layout and levels and not snapshot
+                if not valid_request(request, self.sync, allow_levels):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
@@ -788,6 +804,11 @@ class Library:
                     if layout and not snapshot:
                         envelope["layout"] = 1
                         self.pending["layout"] = True
+                        if allow_levels and valid_uuid(request["uuid"], "scene"):
+                            envelope["levels"] = 1
+                            self.pending["levels"] = True
+                            if "level" in request:
+                                self.pending["level"] = request["level"]
                 await asyncio.wait_for(self.module.send_json(envelope, dumps=encode), 5)
         finally:
             if self.reader is ws:
@@ -1237,7 +1258,9 @@ class Relay:
                         return self.library_match(secret, bridge) is bridge and not ws.closed
                     except web.HTTPException:
                         return False
-                await bridge.serve(ws, sync, current, request.headers.getall("X-PWQ-Documents", []) == ["1"])
+                await bridge.serve(ws, sync, current,
+                                   request.headers.getall("X-PWQ-Documents", []) == ["1"],
+                                   request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:

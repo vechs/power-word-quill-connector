@@ -464,7 +464,8 @@ const localFields = {
   JournalEntry: ["name"],
   JournalEntryPage: ["name", "text", "title"],
   Scene: ["name", "navName", "width", "height", "padding", "grid"],
-  Note: ["x", "y", "entryId", "pageId"]
+  Level: ["name", "background", "foreground", "elevation"],
+  Note: ["x", "y", "entryId", "pageId", "levels"]
 };
 
 function libraryChange(reader, kind, action, doc, changed) {
@@ -484,7 +485,7 @@ function libraryChange(reader, kind, action, doc, changed) {
       return reader.invalidate();
     }
   }
-  const uuid = kind === "Note" ? doc?.parent?.uuid : doc?.uuid;
+  const uuid = kind === "Note" || kind === "Level" ? doc?.parent?.uuid : doc?.uuid;
   reader.changed(uuid, action !== "update");
 }
 
@@ -494,7 +495,7 @@ function observeLibrary(reader) {
   const listeners = [];
   const on = (name, callback) => listeners.push([name, Hooks.on(name, callback)]);
   const sight = () => reader.checkVisibility();
-  for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note"]) {
+  for (const kind of ["JournalEntry", "JournalEntryPage", "Actor", "Item", "Scene", "Note", "Level"]) {
     for (const action of ["create", "update", "delete"]) {
       if (kind === "Actor" && action === "update") continue;
       on(action + kind, (doc, changed) => libraryChange(reader, kind, action, doc, changed));

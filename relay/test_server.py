@@ -312,6 +312,33 @@ class Session(RelayFixture):
         for ws in [reader, recorder, publisher]:
             self.assertEqual((await ws.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
 
+    async def test_gm_scene_levels_require_live_capability_and_echo_the_target(self):
+        gm = await self.roster()
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        await self.library(verifier, 403)
+        request = {"op": "read", "uuid": "Scene.quay", "level": "pier"}
+        old = await self.library(THREE)
+        await old.send_json(request)
+        self.assertEqual((await old.receive_json(timeout=2))["code"], "invalid")
+        await old.close()
+        self.assertTrue((await gm.receive_json(timeout=2))["close"])
+        headers = {**bearer(THREE), "X-PWQ-Library": "sync1", "X-Call-Notes-Protocol": "2",
+                   "X-PWQ-Documents": "1", "X-PWQ-Scene-Levels": "1"}
+        reader = await self.client.ws_connect("/v2/library", headers=headers)
+        self.addAsyncCleanup(reader.close)
+        await reader.send_json(request)
+        packet = await gm.receive_json(timeout=2)
+        self.assertEqual(packet["levels"], 1)
+        self.assertEqual(packet["request"], request)
+        doc = {"uuid": "Scene.quay", "name": "Quay", "kind": "scene", "access": "owner",
+               "revision": "0" * 64, "parent": "", "text": "", "secret": "", "audience": [],
+               "managed": False, "links": [], "pins": [], "level": "pier",
+               "levels": [{"id": "pier", "name": "Pier"}]}
+        answer = {"op": "read", "doc": doc}
+        await gm.send_json({"library": 2, "session": packet["session"], "chunk": json.dumps(answer), "last": True})
+        self.assertEqual(await reader.receive_json(timeout=2), answer)
+
     async def test_gm_library_review_and_stale_session(self):
         gm = await self.roster()
         verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()

@@ -318,13 +318,31 @@ function managedVersion(doc) {
     [doc.name, doc.text.content, doc.ownership, doc.parent.ownership]]);
 }
 
-function mapPins(scene, allowed, gm) {
+// Level visibility may be narrower than GM status if a SceneManager is
+// installed. Never use the unfiltered scene.levels collection as a grant.
+function availableLevels(scene) {
+  const permitted = scene.availableLevels;
+  if (permitted === undefined) return;
+  const levels = [];
+  for (const level of permitted ?? []) {
+    if (level?.parent !== scene || typeof level.id !== "string" || !ID.test(level.id) ||
+        scene.levels?.get(level.id) !== level) continue;
+    const name = label(level.name);
+    levels.push({ id: level.id, name: name && !enrich.test(name) ? name : "#" + (levels.length + 1) });
+    if (levels.length === 64) break;
+  }
+  return levels;
+}
+
+function mapPins(scene, allowed, gm, levels) {
   const pins = [];
   if ((!gm && globalThis.canvas?.scene !== scene) || !scene.dimensions) return pins;
   const { sceneWidth, sceneHeight, sceneX, sceneY } = scene.dimensions;
   if (!(sceneWidth > 0 && sceneHeight > 0)) return pins;
   for (const note of scene.notes ?? []) {
     if (!gm && (note.hidden || note.object?.isVisible !== true || note.object.isFilteredOut)) continue;
+    if (levels && note.levels != null &&
+        !levels.some(({ id }) => note.levels.has?.(id) || note.levels.has?.(scene.levels.get(id)))) continue;
     if (!ID.test(note.entryId ?? "") || !ID.test(note.pageId ?? "")) continue;
     const uuid = `JournalEntry.${note.entryId}.JournalEntryPage.${note.pageId}`;
     const x = (note.x - sceneX) / sceneWidth, y = (note.y - sceneY) / sceneHeight;
@@ -442,16 +460,17 @@ export function actorDetails(actor) {
   return details;
 }
 
-// Foundry renders its own initial level. A background can reveal unexplored
-// areas, so no player receives it, even with observer access to the scene.
-async function sceneMap(scene) {
+// Render only the requested background. Do not change the viewed level on
+// the canvas. No player receives artwork, even with access to a scene.
+async function sceneMap(scene, level) {
   const { sceneWidth: w, sceneHeight: h } = scene.dimensions ?? {};
   if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1 || !scene.createThumbnail) return;
   try {
     for (const bound of [1024, 340]) {
-      if (!fullGM() || !permitted(scene, true)) return;
+      if (!fullGM() || !permitted(scene, true) ||
+          (level && !scene.availableLevels?.has(level))) return;
       const scale = Math.min(1, bound / Math.max(w, h));
-      const { thumb } = await scene.createThumbnail({ format: "image/png",
+      const { thumb } = await scene.createThumbnail({ format: "image/png", ...(level ? { level } : {}),
         width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
       const prefix = "data:image/png;base64,";
       if (!thumb?.startsWith(prefix)) return;
@@ -461,7 +480,7 @@ async function sceneMap(scene) {
   } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
 }
 
-async function inspect(gm, revision, { uuid, rich, layout, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
+async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -545,7 +564,8 @@ async function inspect(gm, revision, { uuid, rich, layout, opened, snapshot, roo
   for (const scene of selected("Scene", game.scenes)) {
     const record = add(scene, "scene", "", !gm && scene.navName ? scene.navName : scene.name);
     if (!record) continue;
-    record.pins = mapPins(scene, roots ? resolve : id => rows.has(id), gm);
+    record.levels = gm ? availableLevels(scene) : undefined;
+    record.pins = mapPins(scene, roots ? resolve : id => rows.has(id), gm, record.levels);
     for (const id of new Set(record.pins.map(pin => pin.uuid))) link(record, id);
   }
   // Actor summaries are derived from permitted inventory. A rename can
@@ -555,8 +575,8 @@ async function inspect(gm, revision, { uuid, rich, layout, opened, snapshot, roo
   if (uuid) {
     const record = rows.get(uuid);
     if (!record) return fail("denied");
-    const { row, doc, pins } = record;
-    let body;
+    const { row, doc } = record;
+    let body, selectedLevel, pins = record.pins;
     const links = snapshot ? null : resolve;
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links);
     else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
@@ -564,9 +584,28 @@ async function inspect(gm, revision, { uuid, rich, layout, opened, snapshot, roo
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
       body.details = actorDetails(doc);
     }
-    if (layout && gm && row.kind === "scene") body.map = await sceneMap(doc);
+    if (layout && gm && row.kind === "scene") {
+      const options = record.levels;
+      if (options) {
+        const current = options.find(l => l.id === (level ?? doc.initialLevel?.id)) ??
+          (levels && level === undefined ? options[0] : undefined);
+        if (level !== undefined && !current) return fail("denied");
+        if (current) {
+          selectedLevel = doc.levels.get(current.id);
+          if (levels) {
+            body.level = current.id;
+            body.levels = options;
+            pins = mapPins(doc, id => row.links.includes(id), true, [current]);
+            body.text = [...new Set(pins.map(pin => pin.uuid))].map(id => resolve(id).name).join("\n");
+          }
+        }
+      } else if (level !== undefined) return fail("denied");
+      if (!options || selectedLevel) body.map = await sceneMap(doc, selectedLevel);
+    }
     row.revision = await rowRevision(doc, row);
-    if (layout && (body.details || body.map) && (row.kind === "actor" || row.kind === "scene")) {
+    if (selectedLevel && (doc.levels?.get(selectedLevel.id) !== selectedLevel ||
+        JSON.stringify(availableLevels(doc)) !== JSON.stringify(record.levels))) return fail("denied");
+    if (layout && (body.details || body.map || body.levels) && (row.kind === "actor" || row.kind === "scene")) {
       const current = find(row.kind === "actor" ? game.actors : game.scenes, doc.id);
       if (current !== doc || !permitted(doc, gm) ||
           (gm ? !fullGM() : row.kind !== "actor" || !ownsActor(doc))) return fail("denied");
@@ -907,7 +946,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -941,9 +980,12 @@ export class Library {
     const reading = request.op === "read" && UUID.test(request.uuid);
     const pack = this.incremental && (request.op === "pack" ||
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
+    const sceneLevels = extended && this.gm && levels === 1 && reading && request.uuid.startsWith("Scene.");
     let response, delta;
     try {
-      if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
+      if (request.level !== undefined && (!sceneLevels || typeof request.level !== "string" ||
+          !ID.test(request.level))) response = fail("denied");
+      else if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
           (!reading && !pack) || request.uuid?.startsWith("Scene."))) response = fail("denied");
       else if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
       else if (pack) {
@@ -961,7 +1003,8 @@ export class Library {
           delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
         }
         response = delta?.response ?? await inspect(this.gm, revision,
-          { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended, opened: this.opened, snapshot });
+          { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended,
+            levels: sceneLevels, level: request.level, opened: this.opened, snapshot });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;

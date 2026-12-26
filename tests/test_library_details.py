@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "relay"))
-from server import Library, valid_response
+from server import Library, valid_response, valid_request
 
 
 BASE = {"name": "Map", "parent": "", "managed": False, "access": "observer", "links": [],
@@ -28,6 +28,29 @@ class TestDetails(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(accepts(scene, gm=True, snapshot=True))
         for bad in ("https://example.com", 17, None, "AAAA", "A" * 699056):
             self.assertFalse(accepts(dict(scene, map=bad), gm=True))
+
+    def test_selected_level_must_match_a_live_gm_scene_request(self):
+        request = {"op": "read", "uuid": "Scene.port", "level": "quay"}
+        self.assertTrue(valid_request(request, levels=True))
+        self.assertFalse(valid_request(request))
+        self.assertFalse(valid_request(dict(request, level="unsafe.id"), levels=True))
+        self.assertFalse(valid_request(dict(request, uuid="Actor.guide"), levels=True))
+        options = [{"id": "quay", "name": "Quay"}, {"id": "attic", "name": "Attic"}]
+        scene = dict(BASE, kind="scene", uuid=request["uuid"], pins=[], map=PNG, levels=options, level="quay")
+
+        def accepts_level(doc, gm=True, **caps):
+            pending = dict(request, **{"levels": True, "layout": True, **caps})
+            return valid_response({"op": "read", "doc": doc}, pending, "world", "reader", gm)
+
+        self.assertTrue(accepts_level(scene))
+        self.assertFalse(accepts_level(scene, gm=False))
+        self.assertFalse(accepts_level(scene, layout=False))
+        self.assertFalse(accepts_level(scene, levels=False))
+        self.assertFalse(accepts_level(scene, snapshot=True))
+        self.assertFalse(accepts_level(dict(scene, level="attic")))
+        self.assertFalse(accepts_level(dict(scene, level="missing")))
+        for invalid in [options * 2, [], {}, None, options[1:], [dict(options[0], img="private")]]:
+            self.assertFalse(accepts_level(dict(scene, levels=invalid)))
 
     async def test_player_reader_never_receives_gm_scene_bytes(self):
         # Even accidental GM-shaped responses from a browser registered

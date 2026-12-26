@@ -438,3 +438,58 @@ test("scene preview is GM-only, explicit and rechecks access after rendering", a
   scene.createThumbnail = async options => { scene.visible = false; return render(options); };
   assert.equal((await run(request, 1, { layout: 1 })).code, "denied");
 });
+
+test("a GM selects one available scene level, including its own pins, without changing the canvas", async () => {
+  const envelope = { layout: 1, levels: 1, sync: 1 };
+  const request = { op: "read", uuid: "Scene.island" };
+  const denied = { op: "error", code: "denied" };
+  const player = fixture();
+  player.scene.availableLevels = new Set();
+  player.scene.createThumbnail = () => assert.fail("attempted player render");
+  assert.deepEqual(await player.run({ ...request, level: "quay" }, 1, envelope), denied);
+  const visible = (await player.run(request, 1, envelope)).doc;
+  assert.equal(visible.levels, undefined);
+  assert.equal(visible.level, undefined);
+  assert.equal(visible.map, undefined);
+  assert.equal(visible.pins.length, 1);
+
+  const { scene, run } = fixture(gm);
+  const quay = { parent: scene, name: "Quay", id: "quay" };
+  const attic = { parent: scene, name: "Attic", id: "attic" };
+  const cellar = { parent: scene, name: "Private cellar", id: "cellar" };
+  scene.initialLevel = quay;
+  scene.levels = new Map([quay, attic, cellar].map(l => [l.id, l]));
+  scene.availableLevels = new Set([quay, attic]);
+  scene.notes = [null, new Set(["quay"]), new Set([attic]), new Set(["cellar"])]
+    .map((levels, i) => ({ ...scene.notes[0], x: 50 + i * 80, levels }));
+  const renders = [];
+  scene.createThumbnail = async ({ level }) => {
+    renders.push(level?.id);
+    return { thumb: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nRi0AAAAASUVORK5CYII=" };
+  };
+  await run({ op: "list" }, 1, envelope);
+  assert.deepEqual(renders, []);
+  const first = (await run(request, 1, envelope)).doc;
+  assert.deepEqual(first.levels, [{ name: "Quay", id: "quay" }, { name: "Attic", id: "attic" }]);
+  assert.equal(first.level, "quay");
+  assert.deepEqual(first.pins.map(pin => pin.x), [0, 0.1]);
+  const next = { ...request, level: "attic" };
+  const second = (await run(next, 1, envelope)).doc;
+  assert.equal(second.level, "attic");
+  assert.deepEqual(second.pins.map(pin => pin.x), [0, 0.2]);
+  assert.equal(scene.initialLevel, quay);
+  assert.deepEqual(await run({ ...next, level: "cellar" }, 1, envelope), denied);
+  assert.deepEqual(await run(next, 1, { layout: 1 }), denied);
+  assert.deepEqual(await run(next, 1, { ...envelope, snapshot: 1 }), denied);
+  assert.deepEqual(renders, ["quay", "attic"]);
+  const older = (await run(request, 1, { layout: 1 })).doc;
+  assert.equal(older.level, undefined);
+  assert.equal(older.levels, undefined);
+  const pending = run(next, 1, envelope);
+  scene.availableLevels.delete(attic);
+  assert.deepEqual(await pending, denied);
+  scene.availableLevels.clear();
+  const deniedArtwork = (await run(request, 1, envelope)).doc;
+  assert.equal(deniedArtwork.map, undefined);
+  assert.equal(deniedArtwork.levels, undefined);
+});
