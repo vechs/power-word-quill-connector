@@ -14,6 +14,7 @@ from math import ceil
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import ssl
 import time
 import unicodedata
@@ -24,9 +25,9 @@ from aiohttp import web
 import yaml
 
 if __package__:
-    from .snapshots import Grant, SnapshotConfig, SnapshotStore
+    from .snapshots import Grant, SnapshotConfig, SnapshotStore, snapshot_manifest
 else:
-    from snapshots import Grant, SnapshotConfig, SnapshotStore
+    from snapshots import Grant, SnapshotConfig, SnapshotStore, snapshot_manifest
 
 TITLE = "PW: Quill (Relay)"
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -1355,17 +1356,28 @@ def main():
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("config", type=Path, nargs="?", default=Path("config.yaml"))
     parser.add_argument("--listen", help="Override config listen address, e.g. inside a container")
-    parser.add_argument("--clear-snapshots", nargs=2, metavar=("WORLD", "USER"),
-                        help="Delete a user's saved copies with the relay stopped and exit")
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--clear-snapshots", nargs=2, metavar=("WORLD", "USER"),
+                             help="Delete a user's saved copies with the relay stopped and exit")
+    maintenance.add_argument("--snapshot-manifest", nargs=2, metavar=("WORLD", "USER"),
+                             help="Print a read-only inventory of keyed hashes of saved copies and exit")
     args = parser.parse_args()
     path = args.config
     try:
         cfg = Config.read(path)
     except (TypeError, ValueError, yaml.YAMLError, OSError):
         raise SystemExit("Invalid relay config. Check the example and the quoted GM key.") from None
+    scope = args.clear_snapshots or args.snapshot_manifest
+    if scope and (not cfg.snapshots or not all(valid_id(value) for value in scope)):
+        raise SystemExit("Configure snapshots and supply a world and user ID.")
+    if args.snapshot_manifest:
+        try:
+            manifest = snapshot_manifest(cfg, *scope)
+        except (ValueError, TypeError, OSError, sqlite3.Error):
+            raise SystemExit("Snapshot inventory unavailable. Check the scope and private store.") from None
+        print(json.dumps(manifest, sort_keys=True, indent=2))
+        return
     if args.clear_snapshots:
-        if not cfg.snapshots or not all(valid_id(value) for value in args.clear_snapshots):
-            raise SystemExit("Configure snapshots and supply a world and user ID.")
         store = SnapshotStore(cfg)
         try:
             store.revoke(*args.clear_snapshots)

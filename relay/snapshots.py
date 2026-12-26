@@ -73,11 +73,12 @@ def project(doc):
     return body
 
 
-def private_database(path):
+def private_database(path, *, readonly=False):
     folder = path.parent.lstat()
     if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid() or folder.st_mode & 0o077:
         raise ValueError("Use a private snapshot directory owned by the relay.")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDONLY if readonly else os.O_RDWR | os.O_CREAT
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
@@ -85,10 +86,16 @@ def private_database(path):
             raise ValueError("Use a private snapshot file owned by the relay.")
     finally:
         os.close(fd)
-    db = sqlite3.connect(path, timeout=0)
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0) if readonly else sqlite3.connect(path, timeout=0)
     try:
-        if info.st_size and db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+        if (readonly or info.st_size) and db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
             raise ValueError("Expected a PWQ snapshot file.")
+        if readonly:
+            # Never run startup recovery, update schema, purge or touch suspended grants.
+            db.execute("PRAGMA query_only = ON")
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA temp_store = MEMORY")
+            return db
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA secure_delete = ON")
         db.execute("PRAGMA temp_store = MEMORY")
@@ -117,6 +124,61 @@ def private_database(path):
         raise
 
 
+def issuer_keys(cfg):
+    return {w.world: hmac.digest(w.gm_secret.encode(),
+            canonical(["pwq-snapshot-v1", cfg.foundry_origin, w.world]), "sha256")
+            for w in cfg.worlds}
+
+
+def page_digest(key, grant, uuid, revision, saved, expires, body):
+    header = canonical([grant, uuid, revision, saved, expires])
+    return hmac.digest(key, header + body, "sha256")
+
+
+def snapshot_manifest(cfg, world, user):
+    """Local operator inventory of verified, currently eligible copies for one account."""
+    key = issuer_keys(cfg).get(world)
+    if key is None or not cfg.snapshots:
+        raise ValueError("Unknown snapshot scope.")
+    # A single read transaction excludes interrupted updates even while the relay is stopped.
+    sql = """SELECT gm, verifier, uuid, revision, saved, expires, body, digest FROM pages p
+             WHERE p.world=? AND p.user=?
+             AND NOT EXISTS (SELECT 1 FROM pending WHERE world=p.world AND user=p.user)
+             AND NOT EXISTS (SELECT 1 FROM checking WHERE world=p.world AND user=p.user AND uuid=p.uuid)
+             AND saved<=? AND saved>? AND expires>?"""
+    db = private_database(Path(cfg.snapshots.path), readonly=True)
+    try:
+        now = int(time.time())
+        ttl = cfg.snapshots.ttl_seconds
+        scope = None
+        fingerprints = {}
+        size = 0
+        until = None
+        for gm, verifier, uuid, revision, saved, expires, body, digest in db.execute(
+                sql, (world, user, now, now - ttl, now)):
+            grant = Grant(world, user, bool(gm), verifier)
+            if (scope is not None and grant != scope or type(body) is not bytes
+                    or len(body) > MAX_DOCUMENT or type(digest) is not bytes or not hmac.compare_digest(
+                        page_digest(key, grant, uuid, revision, saved, expires, body), digest)):
+                raise ValueError("Invalid snapshot grant or contents.")
+            size += len(body)
+            if size > cfg.snapshots.max_bytes or len(fingerprints) >= cfg.snapshots.max_pages:
+                raise ValueError("Snapshot scope over quota.")
+            scope = grant
+            end = min(expires, saved + ttl)
+            until = min(until, end) if until is not None else end
+            # Separate per-grant domains prevent guessing titles, comparing users or
+            # correlating records across token rotations. Renewal alone is not a change.
+            doc_key = hmac.digest(key, canonical(["pwq-manifest-v1", grant, uuid]), "sha256")
+            identity = hmac.digest(doc_key, b"id", "sha256").hex()
+            fingerprints[identity] = hmac.digest(doc_key, b"body:" + body, "sha256").hex()
+        if until is not None and until <= time.time():
+            raise ValueError("A copy expired during inventory.")
+        return {"version": 1, "copies": fingerprints}
+    finally:
+        db.close()
+
+
 class SnapshotStore:
     """Keep small local transactions synchronous with relay grant changes."""
 
@@ -125,9 +187,7 @@ class SnapshotStore:
         self.ttl = cfg.snapshots.ttl_seconds
         self.max_pages = cfg.snapshots.max_pages
         self.max_bytes = cfg.snapshots.max_bytes
-        self.keys = {w.world: hmac.digest(w.gm_secret.encode(),
-                     canonical(["pwq-snapshot-v1", cfg.foundry_origin, w.world]), "sha256")
-                     for w in cfg.worlds}
+        self.keys = issuer_keys(cfg)
         self.db = private_database(Path(cfg.snapshots.path))
         self.purge()
         # A reduced per-user quota must take effect before the first inventory.
@@ -249,8 +309,7 @@ class SnapshotStore:
         return dict(op="plan", limit=self.max_pages, ttl=self.ttl, **self.inventory(grant))
 
     def digest(self, grant, uuid, revision, saved, expires, body):
-        header = canonical([grant, uuid, revision, saved, expires])
-        return hmac.digest(self.keys[grant.world], header + body, "sha256")
+        return page_digest(self.keys[grant.world], grant, uuid, revision, saved, expires, body)
 
     def save(self, grant, doc, *, pack=None):
         if (doc["kind"] not in ("journal", "item", "actor") or

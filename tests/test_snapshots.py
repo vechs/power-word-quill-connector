@@ -130,6 +130,74 @@ class Storage(unittest.TestCase):
         self.assertEqual(store.inventory(self.grant)["reserved"], 0)
         self.assertEqual([row["uuid"] for row in store.load(self.grant)], [PAGE["uuid"]])
 
+    def test_manifest_is_readonly_scoped_and_changes_only_with_content(self):
+        command = [sys.executable, "-E", "-s", ROOT / "relay/server.py", self.config,
+                   "--snapshot-manifest", "game", "a"]
+        missing = subprocess.run(command, capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(missing.stdout)
+        store = snapshots.SnapshotStore(self.cfg)
+        self.addCleanup(store.close)
+        other = snapshots.Grant("game", "b", False, member("b", TWO)["verifier"])
+        store.save(self.grant, PAGE)
+        store.save(other, PAGE)
+        before = self.path.read_bytes()
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertFalse(result.stderr)
+        manifest = json.loads(result.stdout)
+        self.assertEqual(set(manifest), {"version", "copies"})
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(len(manifest["copies"]), 1)
+        identity, content = next(iter(manifest["copies"].items()))
+        for digest in (identity, content):
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        for field in [PAGE["uuid"], PAGE["revision"], PAGE["name"], PAGE["text"],
+                      self.grant.verifier, GM, ONE]:
+            self.assertNotIn(field, result.stdout)
+        other_hashes = snapshots.snapshot_manifest(self.cfg, "game", "b")["copies"]
+        self.assertNotIn(identity, other_hashes)
+        self.assertNotIn(content, other_hashes.values())
+        with patch("snapshots.time.time", return_value=time.time()+30):
+            store.save(self.grant, PAGE)
+            self.assertEqual(snapshots.snapshot_manifest(self.cfg, "game", "a"), manifest)
+            store.save(self.grant, dict(PAGE, text="Changed"))
+            changed = snapshots.snapshot_manifest(self.cfg, "game", "a")
+            self.assertNotEqual(changed["copies"][identity], content)
+        with patch("snapshots.time.time", return_value=time.time()+90000):
+            self.assertFalse(snapshots.snapshot_manifest(self.cfg, "game", "a")["copies"])
+
+    def test_manifest_excludes_unchecked_scopes_and_rejects_damage(self):
+        store = snapshots.SnapshotStore(self.cfg)
+        self.addCleanup(store.close)
+        store.save(self.grant, PAGE)
+        store.save(self.grant, ENTRY, pack=PACK["id"])
+        def inventory():
+            return snapshots.snapshot_manifest(self.cfg, "game", "a")["copies"]
+        self.assertEqual(len(inventory()), 2)
+        store.reconcile(self.grant, {PAGE["uuid"]: PAGE["revision"]}, packs={PACK["id"]})
+        self.assertEqual(len(inventory()), 1)
+        store.suspend(self.grant)
+        self.assertFalse(inventory())
+        self.assertEqual(store.expires(self.grant), 0)
+        store.complete_delta(self.grant, {"remove": [], "upsert": []})
+        self.assertEqual(len(inventory()), 1)
+        self.assertEqual(store.inventory(self.grant)["reserved"], 1)
+        with self.assertRaises(ValueError):
+            snapshots.snapshot_manifest(replace(self.cfg, worlds=(World("game", SECOND_GM),)), "game", "a")
+        with self.assertRaises(ValueError):
+            snapshots.snapshot_manifest(self.cfg, "other", "a")
+        with store.db:
+            store.db.execute("UPDATE pages SET body=x'7b7d'")
+        with self.assertRaises(ValueError):
+            inventory()
+        store.revoke("game", "a")
+        self.assertFalse(inventory())
+        self.path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            inventory()
+
     def test_operator_clear_issuer_rotation_and_digest(self):
         def save():
             store = snapshots.SnapshotStore(self.cfg)
