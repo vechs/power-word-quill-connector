@@ -200,7 +200,28 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
                         auth_attempts_per_minute=40)
         server = TestServer(application(config))
         await server.start_server(ssl=config.tls_context(self.cert.parent))
-        self.client = TestClient(server, connector=aiohttp.TCPConnector(ssl=self.client_context))
+        # After a peer-initiated WebSocket close, older asyncio versions
+        # can lose the TLS connection before aiohttp releases its handle.
+        # Keep the upgraded transports until the normal client cleanup runs.
+        trace = aiohttp.TraceConfig()
+        transports = []
+
+        async def upgraded(_session, _context, params):
+            connection = params.response.connection
+            if params.response.status == 101 and connection is not None:
+                transport = connection.transport
+                if transport is not None:
+                    transports.append(transport)
+
+        def close_transports():
+            for transport in transports:
+                if not transport.is_closing():
+                    transport.close()
+
+        self.addCleanup(close_transports)
+        trace.on_request_end.append(upgraded)
+        self.client = TestClient(server, connector=aiohttp.TCPConnector(ssl=self.client_context),
+                                 trace_configs=[trace])
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
