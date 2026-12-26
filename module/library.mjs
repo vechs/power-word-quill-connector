@@ -656,9 +656,12 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     if (!record) return fail("denied");
     const { row, doc } = record;
     let body, selectedLevel, pins = record.pins;
+    const item = row.kind === "item";
+    const modified = item && doc._stats?.modifiedTime;
+    const known = item && identified(doc);
     const links = snapshot ? null : resolve;
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links, doc);
-    else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
+    else if (rich && known) body = itemBody(doc, links);
     else body = { text: pins ? "" : row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
       body.details = actorDetails(doc);
@@ -685,6 +688,18 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
       if (!options || selectedLevel) body.map = await sceneMap(doc, selectedLevel);
     }
     row.revision = await rowRevision(doc, row);
+    if (item) {
+      // Hashing can yield even on a cache hit. The holder and the actual
+      // item must still be present, readable and in the same identification
+      // state before displaying or saving an inventory observation.
+      const owned = uuid.startsWith("Actor.");
+      const owner = owned && rows.get(rootOf(uuid))?.doc;
+      if ((owned && (!owner || owner.uuid !== rootOf(uuid) || find(game.actors, owner.id) !== owner ||
+          readableName(owner, gm, "actor") !== row.parent)) ||
+          find(owned ? owner.items : game.items, doc.id) !== doc || doc.uuid !== uuid ||
+          readableName(doc, gm, "item") !== row.name || identified(doc) !== known ||
+          doc._stats?.modifiedTime !== modified || (gm && !fullGM())) return fail("denied");
+    }
     if (selectedLevel && (doc.levels?.get(selectedLevel.id) !== selectedLevel ||
         JSON.stringify(availableLevels(doc)) !== JSON.stringify(record.levels))) return fail("denied");
     if (row.kind === "scene") {
@@ -704,7 +719,8 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     }
     // A permission change can land while WebCrypto completes. Recheck the
     // entire access path before handing a persistent copy to the relay.
-    if (snapshot && !resolveLink(uuid, gm, journalView(gm))) return fail("denied");
+    // Item snapshots already passed the stricter identity check above.
+    if (snapshot && !item && !resolveLink(uuid, gm, journalView(gm))) return fail("denied");
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
   const docs = Array.from(rows.values());

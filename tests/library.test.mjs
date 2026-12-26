@@ -652,3 +652,31 @@ test("entry-only map notes open the first readable page in book order and keep e
   assert.equal((await pending).code, "denied");
   assert.equal((await read()).doc.text, "");
 });
+
+test("item reads recheck holders, identification and replacement after revision hashing", async () => {
+  for (const user of [gm, undefined]) {
+    for (const change of [
+      (actor, item) => { item.visible = false; },
+      actor => { actor.visible = false; },
+      actor => { actor.name = "Different"; },
+      (actor, item) => { item.system.identified = false; },
+      (actor, item) => { item._stats.modifiedTime++; },
+      (actor, item) => { actor.items[0] = { ...item }; },
+      (actor, item, game) => { game.actors[0] = { ...actor }; },
+    ]) {
+      const { game, run } = fixture(user);
+      const actor = game.actors[0], item = actor.items[0];
+      item.system = { identified: true, quantity: 4 };
+      item._stats = { modifiedTime: 1 };
+      const request = { op: "read", uuid: item.uuid };
+      assert.ok((await run(request)).doc.details.length);
+      const pending = run(request);
+      change(actor, item, game);
+      assert.deepEqual(await pending, { op: "error", code: "denied" });
+    }
+    const { game, run } = fixture(user);
+    const pending = run({ op: "read", uuid: "Item.key" });
+    game.items.length = 0;
+    assert.equal((await pending).code, "denied");
+  }
+});
