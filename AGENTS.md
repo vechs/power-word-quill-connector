@@ -31,7 +31,7 @@ From this checkout, use Node 22+, Python with the relay dependencies, OpenSSL an
 
 ```sh
 node --test tests/*.test.mjs
-python3 tests/test_package.py
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python relay/test_server.py
 ```
 
@@ -39,4 +39,4 @@ When nested, run `FoundryVTT/.venv/bin/python tests/foundry/relay.py` from the P
 
 Use `python3 package.py` for manual ZIPs. Keep the manual enclosing folder separate from the URL installer's root-level manifest. Publish only the matching manifest and versioned installer per the [release procedure](README.md#publish-a-new-version). Never package private configuration, credentials, certificates or virtual environments.
 
-Version tags trigger the module release and versioned GHCR image. The relay workflow tests native Linux AMD64 and ARM64. Keep `latest` on the main-branch image workflow. Let the main publish finish before tagging. Serialize publishing per commit, promote an existing two-platform index on tag pushes and bound retries for registry failures. After an authorized release, verify the stable manifest, downloadable ZIP contents and both image architectures against the tagged commit.
+Keep both publishers behind the same connector, relay, package, cross-language and native Linux AMD64 and ARM64 checks in `relay-image.yml`. A tag must match the tested module version. Call `module-release.yml` only after the versioned relay index passes verification. Keep `latest` on the main-branch image workflow. Let the main publish finish before tagging. Serialize publishing per commit, promote an existing two-platform index on tag pushes and bound retries for registry failures. After an authorized release, verify the stable manifest, downloadable ZIP contents and both image architectures against the tagged commit.

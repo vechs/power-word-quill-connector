@@ -1,18 +1,16 @@
-name: "PW: Quill (Relay) container"
+name: "PW: Quill (Connector and Relay)"
 
 on:
   pull_request:
-    paths:
-      - 'relay/**'
-      - 'tests/relay-image.sh'
-      - '.github/workflows/relay-image.yml'
   push:
     branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths:
+      - 'module/**'
+      - 'package.py'
       - 'relay/**'
-      - 'tests/relay-image.sh'
-      - '.github/workflows/relay-image.yml'
+      - 'tests/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -23,7 +21,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  source:
+    name: Connector, relay and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r relay/requirements.txt
+      - run: node --test tests/*.test.mjs
+      - run: python3 relay/test_server.py
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Validate tag and stable manifest before publishing either artifact
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          python3 package.py --github-tag "$GITHUB_REF_NAME"
+          manifest=$(jq -r '.manifest' module-release/module.json)
+          test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: connector-release
+          path: |
+            module-release/module.json
+            module-release/power-word-quill-connector-*.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  images:
+    name: Relay image (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: test
+    needs: [source, images]
     # Branch and tag pushes for the same commit share the revision tags.
     concurrency:
       group: relay-publish-${{ github.sha }}
@@ -63,6 +96,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       actions: read
+      contents: read
       packages: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -76,6 +110,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the tested Linux images
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           retry_upload() {
@@ -94,7 +130,10 @@ jobs:
           }
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/call-notes-relay"
           tag=latest
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          fi
           revision="$image:sha-$GITHUB_SHA"
           # Promote an already published commit without re-uploading its layers.
           if [[ "$GITHUB_REF_TYPE" == tag ]] && check_index "$revision"; then
@@ -103,6 +142,7 @@ jobs:
             for arch in amd64 arm64; do
               docker load -i "$arch.tar"
               test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' call-notes-relay:test)" = "linux/$arch"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' call-notes-relay:test)" = "$GITHUB_SHA"
               docker tag call-notes-relay:test "$revision-$arch"
               retry_upload docker push "$revision-$arch"
             done
@@ -111,3 +151,12 @@ jobs:
           fi
           check_index "$image:$tag"
           echo "Published $image:$tag and $revision for Linux AMD64 and ARM64" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    # Update the stable installer only after its versioned relay is available.
+    needs: publish
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/module-release.yml

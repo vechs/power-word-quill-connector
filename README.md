@@ -38,9 +38,9 @@ worlds:
 
 ## Get the relay from GitHub Container Registry
 
-The [Relay container workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
+The [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
-- Pushes to `main` that change `relay/`, its image test or the workflow publish `latest`. To rebuild manually, run **Actions → Relay container → Run workflow** on `main`.
+- Changes to the module, relay, packaging, tests or workflows on `main` publish `latest` after all required checks pass. To rebuild manually, run **Actions → PW: Quill (Connector and Relay) → Run workflow** on `main`.
 - A Git tag such as `v0.2.5` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
@@ -142,9 +142,9 @@ If you installed the old `0.1` release manually, install once using the GitHub U
 
 ### Publish a new version
 
-1. Increase `version` in `module/module.json` and push the tested commit to `main`. The [module workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/module-release.yml) checks changes on pull requests and on `main`.
-2. Wait for the module tests and any pending relay image publication on `main` to pass. A module-only version bump skips the branch image build. Tag that commit with the matching `vX.Y.Z` and push the tag. For example, for version `0.2.5` run `git tag v0.2.5` and `git push origin v0.2.5`. The tag also publishes the corresponding relay image.
-3. The workflow tests and packages the connector, checks the version and publishes the GitHub Release with both `module.json` and `power-word-quill-connector-X.Y.Z.zip`. The stable URL follows GitHub’s Latest release, so keep unrelated releases out of Latest. No personal token is needed.
+1. Increase `version` in `module/module.json` and push the tested commit to `main`. Wait for the [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) to pass and publish the branch image.
+2. Tag that exact commit with the matching `vX.Y.Z` and push the tag. The tag run rechecks the module, packaging, TLS relay, connector-to-relay integration and both native Linux images. A failed check blocks both publishers.
+3. The workflow checks the tag and manifest, publishes the versioned AMD64 and ARM64 relay image and verifies the registry index. Only then can it promote the tested `module.json` and `power-word-quill-connector-X.Y.Z.zip` together on GitHub. The stable installer follows the latest release. Keep unrelated releases out of Latest.
 
 To inspect the installer locally, derive the tag from the checked-out source.
 
@@ -307,7 +307,17 @@ Send one operation at a time. Requests are limited to 256 KiB and responses to 4
 
 ## Checks
 
-From the source checkout run `python3 tests/test_package.py` for the install layouts, `node --test tests/*.test.mjs` using Node 22+ and `.venv/bin/python relay/test_server.py` with OpenSSL available. Tests use simulated Foundry documents, temporary local TLS credentials and loopback sockets. Run `sh tests/relay-image.sh` from the source checkout for the same Docker image tests used in CI. For Podman set `CONTAINER_ENGINE=podman`. The test defaults to the host architecture. Passing `amd64` or `arm64` explicitly requires a matching host or emulation. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
+From the source checkout, install the relay dependencies in `.venv` and make Node 22+ and OpenSSL available. Run the same source checks as CI.
+
+```sh
+node --test tests/*.test.mjs
+.venv/bin/python relay/test_server.py
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+```
+
+The tests use synthetic Foundry documents, temporary TLS certificates and loopback sockets. The integration suite routes real JavaScript library frames through the Python relay and verifies formatted content, permission changes and multi-frame responses.
+
+Run `sh tests/relay-image.sh` from the source checkout for the same Docker image tests used in CI. For Podman set `CONTAINER_ENGINE=podman`. The test defaults to the host architecture. Passing `amd64` or `arm64` explicitly requires a matching host or emulation. After building the image above, run `sh tests/container.sh` to exercise Caddy TLS termination and authenticated WebSocket delivery using Podman and a simulated Foundry endpoint. From the source repository run `python3 package.py` to create both archives. Packaging uses explicit source lists and excludes local secrets.
 
 Before deployment exercise a real v14 table with separate browser profiles. Reload both accounts in each login order. Check that the GM sends the roster automatically, the player waits for the recorder and the desktop receives nothing before **Connect Foundry**. Confirm public chat, a normal roll and a Hero Point reroll arrive once. Check that a whisper, a blind result and a hidden NPC roll never arrive. Disconnect the GM, rotate a player's token and check that the previous credential is refused.
 

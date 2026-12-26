@@ -1,57 +1,30 @@
 name: "PW: Quill (Connector) release"
 
 on:
-  pull_request:
-    paths:
-      - 'module/**'
-      - 'package.py'
-      - 'tests/*.mjs'
-      - 'tests/test_package.py'
-      - '.github/workflows/module-release.yml'
-  push:
-    branches: [main]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
-    paths:
-      - 'module/**'
-      - 'package.py'
-      - 'tests/*.mjs'
-      - 'tests/test_package.py'
-      - '.github/workflows/module-release.yml'
+  # Only the gated tag job in relay-image.yml calls this workflow.
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: node --test tests/*.test.mjs
-      - run: python3 tests/test_package.py
-
   release:
-    needs: test
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency: foundry-module-release
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          persist-credentials: false
-      - name: Validate tag and build the versioned installer
-        run: python3 package.py --github-tag "$GITHUB_REF_NAME"
+          name: connector-release
+          path: module-release
       - name: Publish the manifest and installer together
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
           version=${GITHUB_REF_NAME#v}
@@ -62,6 +35,8 @@ jobs:
           fi
           manifest=$(jq -r '.manifest' module-release/module.json)
           test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
+          test "$(jq -r '.version' module-release/module.json)" = "$version"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "PW: Quill (Connector) $version" \
             --notes "Install PW: Quill (Connector) for Foundry VTT 14 using the [stable manifest]($manifest). Upgrading from v0.2.3 or earlier? Disable the previous module, install the new module ID, enable it in your world and pair the GM and players once. Existing desktop campaign tokens still work." \
