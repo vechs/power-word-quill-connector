@@ -236,5 +236,28 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   await config.buttons[0].callback(null, { form });
   assert.ok(!JSON.stringify([...settings.values()]).includes(desktopHash));
   assert.ok(!JSON.stringify([...settings.values()]).includes(desktopKey));
+  // The full GM can choose just the recorder, without granting library access.
+  Object.assign(form.elements, checkboxes, { recorder: { checked: true } });
+  form.elements.desktop.value = desktopKey;
+  await config.buttons[0].callback(null, { form });
+  const recorder = sockets.at(-1);
+  recorder.onopen();
+  recorder.onmessage({ data: JSON.stringify({ ready: true, library: 2, rolls: 1, gmEvents: 1 }) });
+  assert.deepEqual(JSON.parse(recorder.sent[1]), { recorder: desktopHash });
+  assert.ok(!recorder.sent.join("").includes(desktopKey));
+  assert.ok(!recorder.sent.join("").includes("library"));
+  const publicRoll = { ...message, author: gm, isRoll: true, rolls: [
+    { total: 43, dice: [{ faces: 20, results: [{ result: 17, active: true }] }] }
+  ] };
+  const beforeRoll = recorder.sent.length;
+  hooks.createChatMessage(publicRoll);
+  assert.equal(recorder.sent.length, beforeRoll);
+  recorder.onmessage({ data: JSON.stringify({ listening: true }) });
+  hooks.createChatMessage(publicRoll);
+  assert.equal(JSON.parse(recorder.sent.at(-1)).d20, 17);
+  hooks.createChatMessage({ ...publicRoll, whisper: ["boss"] });
+  recorder.onmessage({ data: JSON.stringify({ listening: false }) });
+  hooks.createChatMessage(publicRoll);
+  assert.equal(recorder.sent.length, beforeRoll + 1);
   hooks.pagehide();
 });

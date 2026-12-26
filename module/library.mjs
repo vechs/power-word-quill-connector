@@ -408,7 +408,60 @@ function itemBody(item, resolve) {
   return body;
 }
 
-async function inspect(gm, revision, { uuid, rich, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
+function ownsActor(actor) {
+  const { OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  return actor.getUserLevel?.(game.user) >= OWNER && actor.testUserPermission(game.user, OWNER);
+}
+
+// Never serialize arbitrary system properties or sheet HTML. Only expose
+// numeric display fields from an owned actor on an explicit live read.
+export function actorDetails(actor) {
+  const s = actor.system ?? {}, a = s.attributes ?? {}, details = [];
+  const number = field => {
+    const n = field?.value ?? field?.mod ?? field;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const add = (label, field, max) => {
+    const n = number(field), limit = number(max);
+    if (n !== undefined) details.push({ label, value: limit === undefined ? String(n) : n + " / " + limit });
+  };
+  add("Level", s.details?.level ?? s.level);
+  add("Hit points", a.hp ?? s.hp, a.hp?.max ?? s.hp?.max);
+  add("Temporary HP", a.hp?.temp);
+  add("Armour class", a.ac ?? s.ac);
+  add("Speed", a.speed ?? a.movement?.walk);
+  add("Initiative", a.initiative ?? a.init);
+  add("Perception", s.perception ?? a.perception);
+  for (const key of ["str", "dex", "con", "int", "wis", "cha"]) {
+    const ability = s.abilities?.[key];
+    add(key.toUpperCase() + (ability?.value == null && ability?.mod != null ? " mod" : ""), ability);
+  }
+  for (const key of ["fortitude", "reflex", "will"]) {
+    add(key[0].toUpperCase() + key.slice(1), s.saves?.[key]);
+  }
+  return details;
+}
+
+// Foundry renders its own initial level. A background can reveal unexplored
+// areas, so no player receives it, even with observer access to the scene.
+async function sceneMap(scene) {
+  const { sceneWidth: w, sceneHeight: h } = scene.dimensions ?? {};
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1 || !scene.createThumbnail) return;
+  try {
+    for (const bound of [1024, 340]) {
+      if (!fullGM() || !permitted(scene, true)) return;
+      const scale = Math.min(1, bound / Math.max(w, h));
+      const { thumb } = await scene.createThumbnail({ format: "image/png",
+        width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
+      const prefix = "data:image/png;base64,";
+      if (!thumb?.startsWith(prefix)) return;
+      const png = thumb.slice(prefix.length);
+      if (png.length <= 699052 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(png) && atob(png).length <= 524288) return png;
+    }
+  } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
+}
+
+async function inspect(gm, revision, { uuid, rich, layout, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -470,7 +523,7 @@ async function inspect(gm, revision, { uuid, rich, opened, snapshot, roots = uui
   }
   for (const entry of selected("JournalEntry", game.journal)) {
     if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
-    for (const page of children(entry, entry.pages)) {
+    for (const page of Array.from(children(entry, entry.pages)).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))) {
       const subtype = view(page);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));
@@ -508,7 +561,16 @@ async function inspect(gm, revision, { uuid, rich, opened, snapshot, roots = uui
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links);
     else if (rich && row.kind === "item" && identified(doc)) body = itemBody(doc, links);
     else body = { text: row.links.map(id => pins ? resolve(id).name : rows.get(id).row.name).join("\n"), secret: "" };
+    if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
+      body.details = actorDetails(doc);
+    }
+    if (layout && gm && row.kind === "scene") body.map = await sceneMap(doc);
     row.revision = await rowRevision(doc, row);
+    if (layout && (body.details || body.map) && (row.kind === "actor" || row.kind === "scene")) {
+      const current = find(row.kind === "actor" ? game.actors : game.scenes, doc.id);
+      if (current !== doc || !permitted(doc, gm) ||
+          (gm ? !fullGM() : row.kind !== "actor" || !ownsActor(doc))) return fail("denied");
+    }
     // A permission change can land while WebCrypto completes. Recheck the
     // entire access path before handing a persistent copy to the relay.
     if (snapshot && !resolveLink(uuid, gm, journalView(gm))) return fail("denied");
@@ -819,7 +881,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -848,6 +910,7 @@ export class Library {
       if (signal.aborted || this.epoch !== epoch) throw Error();
       return this.revision(doc, row, inventory);
     };
+    const extended = rich === 1 && layout === 1 && !snapshot;
     const syncing = this.incremental && request.op === "sync";
     const reading = request.op === "read" && UUID.test(request.uuid);
     const pack = this.incremental && (request.op === "pack" ||
@@ -860,7 +923,7 @@ export class Library {
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
         response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
-          snapshot ? (this.snapshotIndexes ??= new WeakMap()) : undefined);
+          snapshot ? (this.snapshotIndexes ??= new WeakMap()) : undefined, extended);
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
@@ -872,7 +935,7 @@ export class Library {
           delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
         }
         response = delta?.response ?? await inspect(this.gm, revision,
-          { uuid: reading ? request.uuid : undefined, rich: rich === 1, opened: this.opened, snapshot });
+          { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended, opened: this.opened, snapshot });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;
@@ -902,6 +965,7 @@ export class Library {
     if (encoder.encode(encoded).length > SIZE) {
       if (response.doc?.blocks) {
         delete response.doc.blocks;
+        delete response.doc.pages;
         encoded = JSON.stringify(response);
       }
       if (encoder.encode(encoded).length > SIZE) {

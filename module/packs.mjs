@@ -1,6 +1,6 @@
 // Compendiums are independent of the world directory. Foundry owns the
 // lightweight indexes. Never fetch a document to enumerate a pack or link.
-import { digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
+import { actorDetails, digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
 
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -136,9 +136,9 @@ function inventory(doc, gm) {
   return { text: names.join("\n"), secret: "" };
 }
 
-function journal(doc, gm, rich, view, resolve) {
+function journal(doc, gm, rich, view, resolve, layout) {
   const { INHERIT, OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
-  const parts = [], blocks = [];
+  const parts = [], blocks = [], pages = [];
   let size = 0, runs = 0;
   for (const page of Array.from(doc.pages).sort((a, b) => a.sort - b.sort)) {
     if (!childOf(page, doc, "JournalEntryPage", gm)) continue;
@@ -157,6 +157,7 @@ function journal(doc, gm, rich, view, resolve) {
       rich = false;
       continue;
     }
+    pages.push(blocks.length);
     blocks.push({ kind: "heading", level: 2, runs: [{ text: name }] }, ...body.blocks);
     runs++;
     for (const block of body.blocks) {
@@ -166,10 +167,11 @@ function journal(doc, gm, rich, view, resolve) {
     if (runs > 16384) rich = false;
   }
   if (!parts.length) return denied();
-  return { text: parts.join("\n\n"), secret: "", ...(rich ? { blocks } : {}) };
+  return { text: parts.join("\n\n"), secret: "", ...(rich ? { blocks } : {}),
+    ...(layout && rich && pages.length > 1 ? { pages } : {}) };
 }
 
-export async function inspectPack(gm, request, opened, rich = true, active = () => true, snapshotIndexes) {
+export async function inspectPack(gm, request, opened, rich = true, active = () => true, snapshotIndexes, layout = false) {
   const target = request.op === "read" ? parse(request.uuid) : undefined;
   const id = request.op === "pack" ? request.pack : target?.pack;
   if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
@@ -229,9 +231,11 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   const resolve = snapshotIndexes ? null :
     uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
   let body;
-  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve);
-  else if (row.kind === "actor") body = inventory(doc, gm);
-  else {
+  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve, layout && !snapshotIndexes);
+  else if (row.kind === "actor") {
+    body = inventory(doc, gm);
+    if (rich && layout && !snapshotIndexes && (gm || row.access === "owner")) body.details = actorDetails(doc);
+  } else {
     body = itemBody(doc, resolve);
     if (!rich) body = { text: body.text, secret: "" };
   }

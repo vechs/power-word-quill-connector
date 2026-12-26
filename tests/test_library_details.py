@@ -1,0 +1,83 @@
+"""Synthetic protocol 2 extended reads. No Foundry installation needed."""
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import AsyncMock, Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "relay"))
+from server import Library, valid_response
+
+
+BASE = {"name": "Map", "parent": "", "managed": False, "access": "observer", "links": [],
+        "audience": [], "text": "", "secret": "", "revision": "a" * 64}
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nRi0AAAAASUVORK5CYII="
+
+
+def accepts(doc, gm=False, layout=True, snapshot=False):
+    request = {"op": "read", "uuid": doc["uuid"], "layout": layout, "snapshot": snapshot}
+    return valid_response({"op": "read", "doc": doc}, request, "world", "user", gm, True)
+
+
+class TestDetails(unittest.IsolatedAsyncioTestCase):
+    def test_scene_image_is_bounded_live_and_gm_only(self):
+        scene = dict(BASE, kind="scene", uuid="Scene.port", pins=[], map=PNG)
+        self.assertTrue(accepts(scene, gm=True))
+        self.assertFalse(accepts(scene))
+        self.assertFalse(accepts(scene, gm=True, layout=False))
+        self.assertFalse(accepts(scene, gm=True, snapshot=True))
+        for bad in ("https://example.com", 17, None, "AAAA", "A" * 699056):
+            self.assertFalse(accepts(dict(scene, map=bad), gm=True))
+
+    async def test_player_reader_never_receives_gm_scene_bytes(self):
+        # Even accidental GM-shaped responses from a browser registered
+        # to a player must be stopped independently by the relay.
+        bridge = Library("world", Mock(), "reader", False, "b" * 64)
+        bridge.sync = True
+        bridge.session = "desktop"
+        bridge.reader = Mock(closed=False, send_json=AsyncMock())
+        bridge.pending = {"op": "read", "uuid": "Scene.port", "layout": True}
+        bridge.timer = Mock()
+        scene = dict(BASE, kind="scene", uuid="Scene.port", pins=[], map=PNG, access="owner")
+        response = {"op": "read", "doc": scene}
+        with self.assertRaises(ValueError):
+            await bridge.receive({"session": "desktop", "last": True, "chunk": json.dumps(response)})
+        bridge.reader.send_json.assert_not_awaited()
+
+    def test_actor_stats_are_live_only_and_require_ownership_or_gm(self):
+        actor = dict(BASE, kind="actor", uuid="Actor.sailor", details=[{"label": "Level", "value": "3"}])
+        self.assertFalse(accepts(actor))
+        self.assertTrue(accepts(actor, gm=True))
+        self.assertTrue(accepts(dict(actor, access="owner")))
+        self.assertFalse(accepts(actor, gm=True, snapshot=True))
+        self.assertFalse(accepts(actor, gm=True, layout=False))
+
+    def test_page_targets_are_distinct_pack_headings(self):
+        heading = {"kind": "heading", "level": 2, "runs": [{"text": "Harbour"}]}
+        book = dict(BASE, kind="journal", uuid="Compendium.atlas.books.JournalEntry.log",
+                    blocks=[heading, {"kind": "rule"}, heading], pages=[0, 2])
+        self.assertTrue(accepts(book))
+        self.assertFalse(accepts(book, snapshot=True))
+        for malformed in ([0, 1], [2, 0], [0, 0], [0, False], [0, 3], [], {}):
+            self.assertFalse(accepts(dict(book, pages=malformed)))
+
+    async def test_malformed_pack_layout_is_discarded_and_next_entry_works(self):
+        bridge = Library("world", Mock(), "reader", False, "b" * 64)
+        bridge.sync = True
+        bridge.session = "desktop"
+        reader = bridge.reader = Mock()
+        reader.closed = False
+        reader.send_json = AsyncMock()
+        for i in range(2):
+            uuid = "Compendium.atlas.books.Item.entry" + str(i)
+            bridge.pending = {"op": "read", "uuid": uuid}
+            bridge.timer = Mock()
+            doc = dict(BASE, uuid=uuid, kind="item")
+            if i == 0:
+                doc["blocks"] = [{"kind": "invalid"}]
+            response = {"op": "read", "doc": doc}
+            await bridge.receive({"session": "desktop", "last": True, "chunk": json.dumps(response)})
+            expected = response if i else {"op": "error", "code": "unavailable"}
+            self.assertEqual(reader.send_json.await_args.args[0], expected)
+            self.assertIsNone(bridge.pending)
+            self.assertIs(bridge.reader, reader)

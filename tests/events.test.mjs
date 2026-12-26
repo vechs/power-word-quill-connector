@@ -66,3 +66,36 @@ test("v14 core token visibility and credential-like text", () => {
   assert.equal(project(scene(0), roll).token, undefined);
   assert.equal(project(game, { ...chat, content: "a".repeat(64) }), null);
 });
+
+test("kept d20 is distinct from the total, including penalties and rerolls", () => {
+  const die = { faces: 20, results: [{ result: 4, active: false, discarded: true }, { result: 19, active: true }] };
+  const check = { ...contextRoll({ type: "skill-check" }), rolls: [{ dice: [die], total: 43 }] };
+  assert.deepEqual(project(game, check), { id: "ABCDEFG", user: user.name, token: token.name,
+    kind: "check", text: "Check · 19 + 24 = 43", total: 43, d20: 19 });
+  assert.equal(project(game, { ...check, rolls: [{ dice: [die], total: 13 }] }).text, "Check · 19 − 6 = 13");
+  for (const secret of [{ ...die, options: { secret: true } },
+                        { ...die, results: [{ result: 7, active: true, hidden: true }] }]) {
+    assert.equal(project(game, { ...check, rolls: [{ dice: [secret], total: 43 }] }), null);
+  }
+  for (const dice of [[die, die], [{ ...die, faces: 100 }], [{ ...die, results: [{ result: 21, active: true }] }],
+                      [{ ...die, results: [{ result: 1, active: true, discarded: true }] }],
+                      [{ ...die, results: [{ result: 7, active: true }, { result: 20, active: true }] }]]) {
+    const event = project(game, { ...check, rolls: [{ dice, total: 43 }] });
+    assert.equal(event.d20, undefined);
+    assert.equal(event.text, "Check · 43");
+  }
+});
+
+test("an enrolled GM can record public player and plain GM rolls without NPCs or private material", () => {
+  const gm = { active: true, isGM: true, name: "Host", id: "gm" };
+  const table = { ...game, user: gm, users: { activeGM: gm } };
+  const own = { ...roll, author: gm, speaker: {} };
+  assert.equal(project(table, roll, {}, true).total, 17);
+  assert.equal(project(table, own, {}, true).total, 17);
+  assert.equal(project(game, own), null);
+  assert.equal(project(table, own), null);
+  for (const patch of [{ author: gm }, { blind: true }, { whisper: ["gm"] }, { isContentVisible: false },
+                       { rolls: [{ total: 14, options: { rollMode: "gmroll" } }] }]) {
+    assert.equal(project(table, { ...roll, ...patch }, {}, true), null);
+  }
+});

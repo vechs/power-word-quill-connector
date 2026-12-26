@@ -12,7 +12,7 @@ const registered = new Set();
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
 let rejections = 0;
 let status = "Offline", waitingForGM = false;
-let lastRoster, library;
+let lastRoster, library, detailedRolls = false;
 
 function report(message) {
   if (status === message) return;
@@ -72,7 +72,7 @@ async function storeConnection(connection) {
   await game.settings.set(MODULE, registrationKey(), connection);
   const stored = savedConnection();
   if (stored?.url !== connection.url || stored?.token !== connection.token ||
-      stored?.library !== connection.library) throw Error();
+      stored?.library !== connection.library || stored?.recorder !== connection.recorder) throw Error();
   localStorage.removeItem(old);
 }
 
@@ -95,9 +95,12 @@ function libraryForm(saved, gm) {
   if (gm && !fullGM()) return "";
   const key = gm ? `<label>GM desktop key
       <input type="password" name="desktop" maxlength="64" autocomplete="new-password"
-        placeholder="${saved?.library ? "Saved · leave blank to keep" : "Paste a separate Power Word Quill token"}"></label>
-    <p>Use the campaign token from your own desktop, separate from the GM relay key. This grants
-      access to GM text and lets this desktop propose handouts for your approval here.</p>` :
+        placeholder="${saved?.library || saved?.recorder ? "Saved · leave blank to keep" : "Paste a separate Power Word Quill token"}"></label>
+    <label><input type="checkbox" name="recorder" ${saved?.recorder ? "checked" : ""}>
+      Relay public events to my recorder</label>
+    <p>Use your PWQ campaign token here, separate from the GM relay key. Event recording starts
+      only when you connect during capture. Library access separately permits reading GM text
+      and proposing handouts for review.</p>` :
     "<p>Allow your paired desktop to read visible documents even outside capture.</p>";
   return `<fieldset><legend>World library</legend>
     <label><input type="checkbox" name="library" ${saved?.library ? "checked" : ""}> Allow desktop library</label>
@@ -117,15 +120,23 @@ async function register(button) {
     // Only the public relay address is world-readable. Existing credentials
     // stay pinned to the URL that was confirmed when the key was entered.
     let access = button.form.elements.library?.checked === true;
+    let recorder;
     if (game.user.isGM) {
       const desktop = button.form.elements.desktop?.value.trim();
-      if (desktop && !access) return ui.notifications.error("Enable Allow desktop library to pair your desktop.");
-      if (access) {
+      const events = button.form.elements.recorder?.checked === true;
+      const previous = saved?.library || saved?.recorder;
+      if (desktop && !access && !events) return ui.notifications.error("Choose library access or public events to pair your desktop.");
+      if (access || events) {
         if (!fullGM() || (desktop && (!HEX.test(desktop) || desktop === token || desktop === saved?.token)) ||
-            (!desktop && (saved?.url !== url || !HEX.test(saved?.library)))) {
+            (!desktop && (saved?.url !== url || !HEX.test(previous)))) {
           return ui.notifications.error("Enter a separate GM desktop key from Power Word Quill.");
         }
-        access = desktop ? await verifier(desktop, "pwq-library-v2") : saved.library;
+        const scoped = desktop ? await verifier(desktop, "pwq-library-v2") : previous;
+        if (access) access = scoped;
+        if (events) {
+          recorder = scoped;
+          await saveFilters(button);
+        }
       }
       await game.settings.set(MODULE, "relay", url);
     } else {
@@ -137,7 +148,7 @@ async function register(button) {
       await saveFilters(button);
       if (changed) await game.user.setFlag(MODULE, "verifier", hash);
     }
-    await storeConnection({ url, token, ...(access ? { library: access } : {}) });
+    await storeConnection({ url, token, ...(access ? { library: access } : {}), ...(recorder ? { recorder } : {}) });
     if (saved?.url !== url || saved?.token !== token || saved?.library !== access) revokeLibrary();
     return restart();
   } catch {
@@ -186,10 +197,10 @@ Hooks.once("init", () => {
             placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
           ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
           ${libraryForm(saved, gm)}
-          ${gm ? "" : filterForm()}`,
+          ${gm && !fullGM() ? "" : filterForm()}`,
         buttons: [
           { action: "save", label: "Save and connect", callback: (_, button) => register(button) },
-          ...(gm ? [] : [{ action: "filters", label: "Save filters", callback: async (_, button) => {
+          ...(gm && !fullGM() ? [] : [{ action: "filters", label: "Save filters", callback: async (_, button) => {
             try {
               await saveFilters(button);
               ui.notifications.info("PW: Quill (Connector) filters saved.");
@@ -241,7 +252,7 @@ function stop(message = "Offline") {
   generation++;
   clearTimeout(retry);
   clearTimeout(handshake);
-  waitingForGM = ready = listening = false;
+  waitingForGM = ready = listening = detailedRolls = false;
   lastRoster = undefined;
   encounters = undefined;
   library?.close();
@@ -277,12 +288,12 @@ async function connect(version) {
     const next = generation;
     retry = setTimeout(() => connect(next), delay * 1000);
   };
-  let token, url, access, hash;
+  let token, url, access, hash, recorder;
   try {
     const saved = await restoreConnection();
     if (version !== generation) return;
     if (!saved) return report("Offline. Enter the relay address and your key.");
-    ({ token, url, library: access } = saved);
+    ({ token, url, library: access, recorder } = saved);
     if (!HEX.test(token) || endpoint(url) !== url) return fail("Invalid local registration. Register again.");
     if (!gm) hash = await verifier(token);
     if (!gm && hash !== game.user.getFlag(MODULE, "verifier")) {
@@ -347,6 +358,7 @@ async function connect(version) {
         if (data?.ready !== true) return fail(UPGRADE);
         clearTimeout(handshake);
         ready = true;
+        detailedRolls = data.rolls === 1;
         failures = rejections = 0;
         ui.notifications.info("PW: Quill (Relay) connected.");
         if (access && data.library === 2 && (gm ? fullGM() && HEX.test(access) : access === true)) {
@@ -357,11 +369,15 @@ async function connect(version) {
           ui.notifications.warn("Update PW: Quill (Relay) to use the desktop library.");
         }
         if (gm) {
+          if (recorder && fullGM() && HEX.test(recorder)) {
+            if (data.gmEvents === 1) ws.send(JSON.stringify({ recorder }));
+            else ui.notifications.warn("Update PW: Quill (Relay) to record GM events.");
+          }
           roster();
           return report("Connected · syncing player registrations.");
         }
       }
-      if (gm || typeof data?.listening !== "boolean") return fail(UPGRADE);
+      if ((gm && (!recorder || !fullGM())) || typeof data?.listening !== "boolean") return fail(UPGRADE);
       if (listening !== data.listening) {
         listening = data.listening;
         syncEncounters(filters());
@@ -501,14 +517,16 @@ function observeLibrary(reader) {
 }
 
 function canPublish() {
-  return listening && socket?.readyState === WebSocket.OPEN && (socket.bufferedAmount ?? 0) <= 65536;
+  return listening && (!game.user.isGM || fullGM()) && socket?.readyState === WebSocket.OPEN && (socket.bufferedAmount ?? 0) <= 65536;
 }
 
 Hooks.on("createChatMessage", message => {
   if (!canPublish()) return;
   try {
-    const event = project(game, message, filters());
-    if (event) socket.send(JSON.stringify(event));
+    const event = project(game, message, filters(), fullGM());
+    if (!event) return;
+    if (!detailedRolls) delete event.d20;
+    socket.send(JSON.stringify(event));
   } catch {
     // Unknown system data fails closed. Never log the underlying message.
   }

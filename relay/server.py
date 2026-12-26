@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from collections import deque
 from dataclasses import dataclass
 import hashlib
@@ -179,13 +180,15 @@ def valid_id(value):
 
 
 def valid_event(event):
-    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total"}:
+    if type(event) is not dict or event.keys() - {"id", "kind", "user", "token", "text", "total", "d20"}:
         return False
     if not valid_id(event.get("id")) or type(event.get("kind")) is not str or event["kind"] not in KINDS:
         return False
     if not valid_text(event.get("user")) or not valid_text(event.get("text"), 1000):
         return False
     if "token" in event and not valid_text(event["token"]):
+        return False
+    if "d20" in event and ("total" not in event or type(event["d20"]) is not int or not 1 <= event["d20"] <= 20):
         return False
     if event["kind"] in MARKERS:
         return (event["user"] == "Encounter" and "total" not in event and "token" not in event
@@ -359,7 +362,18 @@ def valid_blocks(blocks, sync=False):
     return True
 
 
-def valid_document(doc, gm, detail=False, *, sync=False, pack=None):
+def scene_png(text):
+    if type(text) is not str or len(text) > 699052:
+        return False
+    try:
+        data = base64.b64decode(text, validate=True)
+    except ValueError:
+        return False
+    return (33 <= len(data) <= 524288 and data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and
+            all(1 <= int.from_bytes(data[i:i + 4], "big") <= 2048 for i in (16, 20)))
+
+
+def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "subtype" in doc:
         keys.add("subtype")
@@ -372,14 +386,27 @@ def valid_document(doc, gm, detail=False, *, sync=False, pack=None):
             keys.add("blocks")
             if doc.get("kind") not in ("journal", "item") or not valid_blocks(doc["blocks"], sync):
                 return False
+        if type(doc) is dict and "pages" in doc:
+            keys.add("pages")
+            pages, blocks = doc["pages"], doc.get("blocks", [])
+            if (not layout or not pack or doc.get("kind") != "journal" or type(pages) is not list or
+                    not 2 <= len(pages) <= len(blocks) or pages[0] != 0 or
+                    not all(type(i) is int and 0 <= i < len(blocks) and blocks[i]["kind"] == "heading"
+                            for i in pages) or any(i >= j for i, j in zip(pages, pages[1:]))):
+                return False
         if type(doc) is dict and "details" in doc:
             keys.add("details")
             details = doc["details"]
-            if (doc.get("kind") != "item" or type(details) is not list or len(details) > 24 or
+            actor = layout and doc.get("kind") == "actor" and (gm or doc.get("access") == "owner")
+            if (not (actor or doc.get("kind") == "item") or type(details) is not list or len(details) > 24 or
                     not all(type(d) is dict and set(d) == {"label", "value"} and
                             valid_text(d["label"], 80) and valid_text(d["value"], 320) for d in details)):
                 return False
         if type(doc) is dict and doc.get("kind") == "scene":
+            if "map" in doc:
+                if not layout or not gm or not scene_png(doc["map"]):
+                    return False
+                keys.add("map")
             keys.add("pins")
             pins = doc.get("pins")
             if type(pins) is not list or len(pins) > 512 or type(doc.get("links")) is not list:
@@ -457,7 +484,8 @@ def valid_response(data, request, world, user, gm, sync=False):
     if request["op"] == "read":
         match = sync and PACK_UUID.fullmatch(request["uuid"])
         return (set(data) == {"op", "doc"} and data["op"] == "read" and
-                valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None) and
+                valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None,
+                               layout=bool(request.get("layout") and not request.get("snapshot"))) and
                 data["doc"]["uuid"] == request["uuid"])
     if request["op"] == "pack":
         return sync and valid_pack(data, request)
@@ -691,7 +719,14 @@ class Library:
             raise ValueError()
         data = json.loads(payload)
         if not valid_response(data, self.pending, self.world, self.user, self.gm, self.sync):
-            raise ValueError()
+            # Drop the entire projection on a malformed live pack read. A
+            # formatting defect in one entry must not kill the event socket.
+            if (self.pending["op"] == "read" and pack_uuid(self.pending["uuid"]) and
+                    not self.pending.get("snapshot") and type(data) is dict and data.get("op") == "read" and
+                    type(data.get("doc")) is dict and data["doc"].get("uuid") == self.pending["uuid"]):
+                data = {"op": "error", "code": "unavailable"}
+            else:
+                raise ValueError()
         if self.snapshots:
             data = self.snapshot_response(data)
         session = self.session
@@ -702,7 +737,7 @@ class Library:
             self.invalidated = False
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws, sync=False, current=None):
+    async def serve(self, ws, sync=False, current=None, layout=False):
         self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
@@ -744,6 +779,9 @@ class Library:
                 if request["op"] == "read":
                     # Older modules ignore the capability and send plain text.
                     envelope["rich"] = 1
+                    if layout and not snapshot:
+                        envelope["layout"] = 1
+                        self.pending["layout"] = True
                 await asyncio.wait_for(self.module.send_json(envelope, dumps=encode), 5)
         finally:
             if self.reader is ws:
@@ -759,6 +797,8 @@ class WorldSession:
         self.snapshots = snapshots
         self.cfg = cfg
         self.gm = None
+        self.recorder = None
+        self.detailed_rolls = set()
         self.roster = {}
         self.tickets = {}
         self.publishers = {}
@@ -805,6 +845,27 @@ class WorldSession:
         digest = hashlib.sha256(f"cn-v1:{self.cfg.world}:{user}:{secret}".encode()).hexdigest()
         return hmac.compare_digest(member["verifier"], digest)
 
+    def publisher(self, user):
+        # None is reserved for the active GM. Player ids are always strings.
+        if user is None:
+            if self.recorder and self.gm and not self.gm.closed:
+                return self.recorder.verifier, self.gm
+            return None
+        return self.publishers.get(user)
+
+    async def forward_event(self, user, version, frame, event):
+        if len(frame.data) > 16384 or not valid_event(event):
+            raise ValueError()
+        desktop = self.desktops.get(user)
+        if desktop and desktop[0] == version:
+            target = desktop[1]
+            if target not in self.detailed_rolls:
+                event.pop("d20", None)
+            try:
+                await asyncio.wait_for(target.send_json(event, dumps=encode), 3)
+            except (ConnectionError, asyncio.TimeoutError):
+                await target.close(code=1011)
+
     async def replace_roster(self, updated):
         previous, self.roster = self.roster, updated
         # A disconnected GM clears the in-memory roster, not the offline grants.
@@ -819,6 +880,8 @@ class WorldSession:
         invalid = []
         for group in (self.desktops, self.publishers):
             for user, (version, ws) in list(group.items()):
+                if user is None and self.gm:
+                    continue
                 if updated.get(user, {}).get("verifier") != version:
                     del group[user]
                     invalid.append(ws)
@@ -838,18 +901,27 @@ class WorldSession:
                     for grant in self.snapshots.grants():
                         if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
                             self.snapshots.revoke(grant.world, grant.user)
-                await ws.send_json({"ready": True, "library": 2})
+                await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
-                    if not await self.control(ws, user, version, packet):
+                    if await self.control(ws, user, version, packet):
+                        continue
+                    if type(packet) is dict and set(packet) == {"recorder"}:
+                        digest = packet["recorder"]
+                        if self.recorder or type(digest) is not str or not HEX.fullmatch(digest):
+                            raise ValueError()
+                        self.recorder = Grant(self.cfg.world, user, True, digest)
+                    elif self.recorder and type(packet) is dict and "kind" in packet:
+                        await self.forward_event(None, self.recorder.verifier, frame, packet)
+                    else:
                         await self.replace_roster(parse_roster(packet))
             else:
                 if user in self.publishers or self.roster.get(user, {}).get("verifier") != version:
                     raise ValueError()
                 self.publishers[user] = (version, ws)
-                await ws.send_json({"ready": True, "library": 2, "listening": user in self.desktops})
+                await ws.send_json({"ready": True, "library": 2, "rolls": 1, "listening": user in self.desktops})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
@@ -858,19 +930,13 @@ class WorldSession:
                     event = frame.json()
                     if await self.control(ws, user, version, event):
                         continue
-                    if len(frame.data) > 16384 or not valid_event(event):
-                        raise ValueError()
-                    desktop = self.desktops.get(user)
-                    if desktop and desktop[0] == version:
-                        try:
-                            await asyncio.wait_for(desktop[1].send_json(event, dumps=encode), 3)
-                        except (ConnectionError, asyncio.TimeoutError):
-                            await desktop[1].close(code=1011)
+                    await self.forward_event(user, version, frame, event)
         finally:
             invalid = []
             self.revoke(ws, invalid)
             if self.gm is ws:
                 self.gm = None
+                self.recorder = None
                 await self.replace_roster({})
             else:
                 for user, (_, current) in list(self.publishers.items()):
@@ -883,8 +949,9 @@ class WorldSession:
             await asyncio.gather(*(sock.close(code=1008) for sock in invalid), return_exceptions=True)
 
     async def notify(self, user, enabled):
-        if user in self.publishers:
-            _, publisher = self.publishers[user]
+        current = self.publisher(user)
+        if current:
+            _, publisher = current
             try:
                 await asyncio.wait_for(publisher.send_json({"listening": enabled}), 3)
             except (ConnectionError, asyncio.TimeoutError):
@@ -1020,8 +1087,12 @@ class Relay:
     def subscriber(self, secret):
         # The desktop only sends its campaign token. Never pick the first
         # world if a player has reused a token across registrations.
+        if any(hmac.compare_digest(secret, w.gm_secret) for w in self.cfg.worlds):
+            return None
         matches = [(world, user) for world in self.worlds.values()
                    for user in world.roster if world.verify(user, secret)]
+        matches.extend((world, None) for world in self.worlds.values()
+                       if world.publisher(None) and world.recorder.matches(secret))
         return matches[0] if len(matches) == 1 else None
 
     def registrations(self, secret):
@@ -1151,7 +1222,7 @@ class Relay:
                         return self.library_match(secret, bridge) is bridge and not ws.closed
                     except web.HTTPException:
                         return False
-                await bridge.serve(ws, sync, current)
+                await bridge.serve(ws, sync, current, request.headers.getall("X-PWQ-Documents", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:
@@ -1171,19 +1242,22 @@ class Relay:
         if match is None:
             raise web.HTTPForbidden()
         world, user = match
-        if user not in world.publishers or world.publishers[user][1].closed:
+        publisher = world.publisher(user)
+        if not publisher or publisher[1].closed:
             raise web.HTTPBadGateway()
         if user in world.desktops:
             raise web.HTTPConflict()
-        version = world.roster[user]["verifier"]
+        version = publisher[0]
         ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=256, timeout=2)
         await ws.prepare(request)
         if (self.subscriber(secret) != match or user in world.desktops
-                or user not in world.publishers or world.publishers[user][1].closed):
+                or world.publisher(user) != publisher or publisher[1].closed):
             await ws.close(code=1008)
             return ws
         self.sockets.add(ws)
         world.desktops[user] = version, ws
+        if request.headers.getall("X-PWQ-Rolls", []) == ["1"]:
+            world.detailed_rolls.add(ws)
         try:
             await world.notify(user, True)
             # The desktop endpoint is receive-only. aiohttp handles pongs.
@@ -1192,6 +1266,7 @@ class Relay:
                 break
         finally:
             self.sockets.discard(ws)
+            world.detailed_rolls.discard(ws)
             if world.desktops.get(user) == (version, ws):
                 del world.desktops[user]
                 await world.notify(user, False)

@@ -57,8 +57,22 @@ function kindOf(message, pf, rolled) {
   return rolled ? "roll" : "chat";
 }
 
-export function project(game, message, filters = {}) {
-  if (game.user?.isGM !== false || !game.user.active ||
+// One unambiguous, kept d20. Never infer a face from a total, read discarded
+// alternatives or transmit the formula. A second die term can affect the sum.
+function keptD20(roll) {
+  const dice = roll.dice;
+  if (!Array.isArray(dice) || dice.length !== 1) return;
+  const die = dice[0];
+  if (die?.faces !== 20 || !Array.isArray(die.results)) return;
+  const kept = die.results.filter(r => r?.active === true && !r.discarded && !r.rerolled);
+  if (kept.length !== 1 || (kept[0].count != null && kept[0].count !== kept[0].result)) return;
+  const face = kept[0].result;
+  if (Number.isInteger(face) && face >= 1 && face <= 20) return face;
+}
+
+export function project(game, message, filters = {}, gmRecorder = false) {
+  const gm = gmRecorder && game.user?.isGM === true && game.users?.activeGM?.id === game.user.id;
+  if ((!gm && game.user?.isGM !== false) || !game.user.active ||
       message.visible !== true || message.isContentVisible !== true ||
       message.blind !== false || !Array.isArray(message.whisper) || message.whisper.length ||
       !/^[a-zA-Z0-9_-]{1,64}$/.test(message.id ?? "")) return null;
@@ -105,7 +119,8 @@ export function project(game, message, filters = {}) {
   }
   // No creature statistics, even if system-specific settings reveal only
   // some parts of a GM's otherwise public card.
-  if (sender.isGM || (!rolled && !actor)) return null;
+  if (sender.isGM && (!gm || !sender.id || sender.id !== game.user.id || actor)) return null;
+  if (!rolled && !actor) return null;
   let text = LABELS[kind];
   if (context?.isReroll && kind !== "hero_point") text = "Reroll · " + text;
   if (rolled) {
@@ -113,12 +128,21 @@ export function project(game, message, filters = {}) {
     if (message.rolls.length > 10) return null;
     for (const roll of message.rolls) {
       const mode = roll.options?.rollMode;
+      if (roll.dice?.some(die => die?.options?.secret || die?.hidden || die?.secret ||
+          die?.results?.some(r => r?.hidden || r?.secret))) return null;
       if (roll.options?.secret || (mode != null && !["publicroll", "public"].includes(mode)) ||
           !Number.isInteger(roll.total) || Math.abs(roll.total) > 2147483647) return null;
       totals.push(roll.total);
     }
-    if (totals.length === 1) event.total = totals[0];
-    text += " · " + totals.join(", ");
+    if (totals.length === 1) {
+      event.total = totals[0];
+      const face = keptD20(message.rolls[0]);
+      if (face !== undefined) {
+        event.d20 = face;
+        const modifier = event.total - face;
+        text += ` · ${face} ${modifier < 0 ? "−" : "+"} ${Math.abs(modifier)} = ${event.total}`;
+      } else text += " · " + event.total;
+    } else text += " · " + totals.join(", ");
   }
   return { ...event, kind, text };
 }

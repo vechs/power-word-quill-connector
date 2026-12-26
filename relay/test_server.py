@@ -229,8 +229,10 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
         # Browser socket responds to the ping in the server event loop.
         return gm
 
-    async def desktop(self, token, status=101, protocol="1"):
+    async def desktop(self, token, status=101, protocol="1", rolls=False):
         headers = bearer(token)
+        if rolls:
+            headers["X-PWQ-Rolls"] = "1"
         if protocol is not None:
             headers["X-Call-Notes-Protocol"] = protocol
         if status == 101:
@@ -335,6 +337,36 @@ class Session(RelayFixture):
         self.assertEqual(await reader.receive_json(timeout=2), answer)
         await gm.close()
         self.assertEqual((await reader.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_gm_events_are_separate_from_players_library_and_roster(self):
+        gm = await self.roster()
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"recorder": verifier})
+        await self.desktop(verifier, 403)
+        await self.desktop(GM, 403)
+        await self.library(THREE, 403)
+        desktop = await self.desktop(THREE, rolls=True)
+        self.assertTrue((await gm.receive_json(timeout=2))["listening"])
+        await self.desktop(THREE, 409)
+        player = await self.connect(await self.ticket("player", "a", ONE))
+        self.assertEqual((await player.receive_json(timeout=2))["rolls"], 1)
+        legacy = await self.desktop(ONE)
+        self.assertTrue((await player.receive_json(timeout=2))["listening"])
+        # GM enrollment survives changes to the roster of players.
+        await gm.send_json({"players": [member("a", ONE)]})
+        detail = {**EVENT, "d20": 12}
+        await gm.send_json(detail)
+        await player.send_json({**detail, "id": "other"})
+        self.assertEqual(await desktop.receive_json(timeout=2), detail)
+        self.assertEqual(await legacy.receive_json(timeout=2), {**EVENT, "id": "other"})
+        await gm.close()
+        for client in (desktop, legacy):
+            self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_ambiguous_gm_recorder_token_rejected(self):
+        gm = await self.roster()
+        await gm.send_json({"recorder": sha256(f"pwq-library-v2:game:gm:{ONE}".encode()).hexdigest()})
+        await self.desktop(ONE, 403)
 
     async def test_duplicate_gm_and_player_token_rejected(self):
         gm = await self.roster()
@@ -492,6 +524,10 @@ class Session(RelayFixture):
 
     def test_schema(self):
         self.assertTrue(valid_event(EVENT))
+        self.assertTrue(valid_event({**EVENT, "d20": 20, "total": 43}))
+        for value in (-1, 0, 21, True, 1.5, "20"):
+            self.assertFalse(valid_event({**EVENT, "d20": value}))
+        self.assertFalse(valid_event({k: v for k, v in {**EVENT, "d20": 12}.items() if k != "total"}))
         for patch in [{"type": "speech"}, {"formula": "private"}, {"kind": "unknown"},
                       {"text": "line\nbreak"}, {"text": "<b>secret</b>"}, {"total": True},
                       {"text": "a" * 1001}, {"id": ""}, {"token": " "}, {"kind": "chat"}]:

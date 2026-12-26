@@ -356,3 +356,61 @@ test("Monk's parent metadata cannot expose special pages or leave converted hand
   assert.equal(writes[1].pages[0].type, "text");
   assert.equal(writes[1].flags[MEJ], undefined);
 });
+
+test("world journals preserve page order and independently authorise every read", async () => {
+  const { journal, page, run } = fixture();
+  page.sort = 30;
+  const first = documentOf(journal.uuid + ".JournalEntryPage.prologue", "Prelude", 2,
+    { sort: 20, parent: journal, type: "text", text: { content: "Visible" }, ownership: { default: -1 } });
+  journal.pages.push(first);
+  const books = (await run({ op: "list" })).docs.filter(row => row.kind === "journal");
+  assert.deepEqual(books.map(row => row.uuid), [first.uuid, page.uuid]);
+  assert.equal((await run({ op: "read", uuid: first.uuid })).doc.text, "Public text");
+  first.ownership.reader = 0;
+  assert.equal((await run({ op: "read", uuid: first.uuid })).code, "denied");
+  assert.equal((await run({ op: "read", uuid: page.uuid })).doc.uuid, page.uuid);
+});
+
+test("actor values are numeric, owned, live and negotiated", async () => {
+  const { game, run } = fixture();
+  const actor = game.actors[0], read = { op: "read", uuid: actor.uuid };
+  actor.system = { attributes: { hp: { value: 21, max: 30 }, ac: 16, speed: "Secret" },
+    details: { level: { value: 5 }, biography: "Private" }, abilities: { str: { mod: -2 } } };
+  assert.equal((await run(read, 1, { layout: 1 })).doc.details, undefined);
+  actor.testUserPermission = () => true;
+  // A temporary effective Owner permission cannot override persistent Observer.
+  assert.equal((await run(read, 1, { layout: 1 })).doc.details, undefined);
+  actor.getUserLevel = () => 3;
+  assert.equal((await run(read)).doc.details, undefined);
+  const live = await run(read, 1, { layout: 1 });
+  assert.deepEqual(live.doc.details.map(d => d.value), ["5", "21 / 30", "16", "-2"]);
+  assert.doesNotMatch(JSON.stringify(live), /Secret|Private/);
+  assert.equal((await run(read, 1, { sync: 1, layout: 1, snapshot: 1 })).doc.details, undefined);
+  const pending = run(read, 1, { layout: 1 });
+  actor.getUserLevel = () => 2;
+  assert.equal((await pending).code, "denied");
+});
+
+test("scene preview is GM-only, explicit and rechecks access after rendering", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nRi0AAAAASUVORK5CYII=";
+  const request = { op: "read", uuid: "Scene.island" };
+  const player = fixture();
+  let renders = 0;
+  const render = async ({ format, width, height }) => {
+    renders++;
+    assert.equal(format, "image/png");
+    assert.equal(width / height, 4);
+    return { thumb: "data:image/png;base64," + png };
+  };
+  player.scene.createThumbnail = render;
+  assert.equal((await player.run(request, 1, { layout: 1 })).doc.map, undefined);
+  const { run, scene } = fixture(gm);
+  scene.createThumbnail = render;
+  assert.equal((await run(request)).doc.map, undefined);
+  await run({ op: "list" }, 1, { layout: 1 });
+  assert.equal(renders, 0);
+  assert.equal((await run(request, 1, { layout: 1 })).doc.map, png);
+  assert.equal(renders, 1);
+  scene.createThumbnail = async options => { scene.visible = false; return render(options); };
+  assert.equal((await run(request, 1, { layout: 1 })).code, "denied");
+});

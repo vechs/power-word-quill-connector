@@ -369,3 +369,13 @@ test("closing while getIndex is pending stops the document fetch and discards st
   assert.deepEqual(calls, []);
   assert.deepEqual(frames, []);
 });
+
+test("negotiated pack page indexes count only permitted headings in book order", async () => {
+  const { add } = setup();
+  const { addDoc } = add("JournalEntry", "atlas.books", "Atlas");
+  const book = addDoc("volume", "Volume");
+  book.pages = [3, 1, 2].map(sort => documentOf(book.uuid + ".JournalEntryPage.p" + sort,
+    "Page " + sort, 2, { parent: book, sort, visible: sort !== 2, type: "text", text: { content: "Body" } }));
+  const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, undefined, true);
+  assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["Page 1", "Page 3"]);
+});
