@@ -41,7 +41,7 @@ worlds:
 The [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Changes to the module, relay, packaging, tests or workflows on `main` publish `latest` after all required checks pass. To rebuild manually, run **Actions → PW: Quill (Connector and Relay) → Run workflow** on `main`.
-- A Git tag such as `v0.2.5` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
+- A Git tag such as `v0.2.6` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
 [GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
@@ -198,6 +198,8 @@ Use **trusted, separate browser profiles**. Browser storage is readable by scrip
 ### Browse your world without recording
 
 The desktop library requires the connector and relay at **v0.2.5** or later and a desktop build with the **Foundry** workspace. If you already paired v0.2.4, keep your existing connection and opt in below. Older builds continue to handle public events only.
+
+For formatted journals, item details, incremental updates and compendium browsing, upgrade both the connector and relay to **v0.2.6** and use a compatible desktop build. Reload the paired Foundry tab after updating. [Offline copies](SNAPSHOTS.md) remain disabled until the relay operator enables storage.
 
 1. In **Configure relay**, check **Allow desktop library** and choose **Save and connect**. Each player opts in separately. The existing player campaign token also identifies their desktop library connection.
 2. For GM access, **the active full GM** checks the same box and pastes the token from their own desktop campaign into **GM desktop key**. Keep the **GM relay key** separate and never enter it into Power Word Quill. Each campaign and account needs its own unique token.
