@@ -103,7 +103,7 @@ function libraryForm(saved, gm) {
     <p>Use your PWQ campaign token here, separate from the GM relay key. Event recording starts
       only when you connect during capture. Library access separately permits reading GM text
       and proposing handouts for review.</p>` :
-    "<p>Allow your paired desktop to read visible documents even outside capture.</p>";
+    "<p>Allow your paired PWQ desktop or browser to read visible documents even outside capture.</p>";
   return `<fieldset><legend>World library</legend>
     <label><input type="checkbox" name="library" ${saved?.library ? "checked" : ""}> Allow desktop library</label>
     ${key}<p>Clear this checkbox and select Save and connect to revoke access.</p></fieldset>`;

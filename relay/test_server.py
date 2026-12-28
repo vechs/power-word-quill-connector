@@ -325,6 +325,63 @@ class Session(RelayFixture):
             await gm.send_json({"players": []})
             self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
 
+    async def test_browser_library_is_player_only_directory_bound_and_read_only(self):
+        route = "/v2/browser-library"
+        for origin in [None, ORIGIN, "null", PORTAL + ".other.org"]:
+            with self.assertRaises(aiohttp.WSServerHandshakeError) as error:
+                await self.client.ws_connect(route, origin=origin)
+            self.assertEqual(error.exception.status, 403)
+        gm = await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        auth = {"world": "game", "token": ONE}
+        async with self.client.ws_connect(route, origin=PORTAL) as viewer:
+            await viewer.send_json(auth)
+            self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+        await publisher.send_json({"library": 2, "enable": True})
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        for invalid in [{**auth, "world": "table"}, {**auth, "token": THREE}]:
+            async with self.client.ws_connect(route, origin=PORTAL) as viewer:
+                await viewer.send_json(invalid)
+                self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+        async with self.client.ws_connect(route, origin=PORTAL) as viewer:
+            await viewer.send_json(auth)
+            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2})
+            await self.library(ONE, 409)
+            read = {"op": "read", "uuid": "Actor.robin"}
+            for denied in [read, {"op": "publish"}, {"op": "snapshot"}, {"op": "pack"}]:
+                await viewer.send_json(denied)
+                self.assertEqual(await viewer.receive_json(timeout=2), {"op": "error", "code": "denied"})
+            doc = {"uuid": "Actor.robin", "kind": "actor", "parent": "", "name": "Robin"}
+            metadata = {**doc, "managed": False, "access": "owner", "revision": "0"*64, "links": [], "audience": []}
+            directory = {"op": "list", "world": "game", "user": "a", "name": "Coast", "gm": False,
+                         "players": [], "docs": [metadata], "truncated": False}
+            await viewer.send_json({"op": "list"})
+            req = await publisher.receive_json(timeout=2)
+            self.assertEqual(req["request"], {"op": "list"})
+            envelope = {"library": 2, "session": req["session"]}
+            await publisher.send_json({**envelope, "chunk": json.dumps(directory), "last": True})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"op": "list", "docs": [doc], "truncated": False})
+            details = [{"label": "AC", "value": "14"}]
+            body = {"op": "read", "doc": {**metadata, "text": "Sea guide", "secret": "", "details": details}}
+            await viewer.send_json(read)
+            req = await publisher.receive_json(timeout=2)
+            self.assertEqual(req["layout"], 1)
+            self.assertEqual(req["request"], read)
+            await publisher.send_json({**envelope, "chunk": json.dumps(body), "last": True})
+            self.assertEqual(await viewer.receive_json(timeout=2),
+                             {"op": "read", "doc": {**doc, "text": "Sea guide", "details": details}})
+            await viewer.send_json(read)
+            await publisher.receive_json(timeout=2)
+            await publisher.send_json({**envelope, "invalidate": True})
+            await publisher.send_json({**envelope, "chunk": json.dumps(body), "last": True})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"op": "invalidate"})
+            await viewer.send_json(read)
+            self.assertEqual(await viewer.receive_json(timeout=2), {"op": "error", "code": "denied"})
+            await gm.send_json({"players": []})
+            self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+
     async def test_private_library_is_separate_from_events_and_revoked(self):
         await self.library(ONE, 503)
         await self.library(ONE, 426, protocol="1")

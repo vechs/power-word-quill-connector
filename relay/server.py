@@ -580,6 +580,8 @@ class Library:
         self.sync = False
         self.current = None
         self.reader = None
+        self.browser = False
+        self.listed = {}
         self.session = None
         self.pending = None
         self.timer = None
@@ -606,16 +608,44 @@ class Library:
             self.snapshots.abandon_delta(self.grant)
         if self.timer:
             self.timer.cancel()
+        self.browser = False
+        self.listed.clear()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
         self.clear_plan()
         self.invalidated = False
         return ws
 
+    def browser_projection(self, data):
+        # Never forward audience, links, identifiers of users, secrets, maps
+        # or unreviewed fields. Bind reads to the current authorised directory.
+        if self.invalidated or data["op"] == "invalidate":
+            self.listed.clear()
+            return {"op": "invalidate"}
+        if data["op"] == "list":
+            docs = [{k: d[k] for k in ("uuid", "name", "parent", "kind")}
+                    for d in data["docs"] if d["kind"] in ("actor", "journal", "item")]
+            self.listed = {d["uuid"]: d["revision"] for d in data["docs"] if d["kind"] in ("actor", "journal", "item")}
+            return {"op": "list", "docs": docs, "truncated": data["truncated"]}
+        if data["op"] == "read":
+            doc = data["doc"]
+            if self.listed.get(doc["uuid"]) == doc["revision"]:
+                return {"op": "read", "doc": {k: doc[k] for k in
+                        ("uuid", "kind", "name", "parent", "text", "details") if k in doc}}
+            self.listed.clear()
+            return {"op": "invalidate"}
+        if data["op"] == "error":
+            return data
+        raise ValueError()
+
     async def forward(self, data):
         reader = self.reader
         if not reader or reader.closed:
             return
+        if self.browser:
+            if not self.current():
+                return await reader.close(code=1008)
+            data = self.browser_projection(data)
         try:
             await asyncio.wait_for(reader.send_json(data, dumps=encode), 5)
         except (ConnectionError, asyncio.TimeoutError):
@@ -791,7 +821,7 @@ class Library:
                 data = {"op": "error", "code": "unavailable"}
             else:
                 raise ValueError()
-        if self.snapshots:
+        if self.snapshots and not self.browser:
             data = self.snapshot_response(data)
         session = self.session
         self.timer.cancel()
@@ -799,18 +829,30 @@ class Library:
         await self.forward(data)
         if self.session == session and not self.pending and self.invalidated:
             self.invalidated = False
+            if self.browser:
+                return  # Already replaced the pending payload with invalidate.
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws, sync=False, current=None, layout=False, levels=False):
+    async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False):
+        self.browser = browser
         self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
         try:
+            if browser:
+                await asyncio.wait_for(ws.send_json({"ready": True, "protocol": 2}), 3)
             async for frame in ws:
                 if (self.reader is not ws or self.module.closed or self.pending or
                         frame.type != aiohttp.WSMsgType.TEXT):
                     break
                 request = frame.json()
+                if browser:
+                    if not current():
+                        break
+                    if (not valid_request(request) or request["op"] not in ("list", "read") or
+                            request["op"] == "read" and request["uuid"] not in self.listed):
+                        await self.forward({"op": "error", "code": "denied"})
+                        continue
                 snapshot = type(request) is dict and (
                     request.get("op") in ("autosync", "snapshot") or
                     request.get("op") == "pack" and "snapshot" in request)
@@ -1055,7 +1097,7 @@ class Relay:
 
     @web.middleware
     async def guard(self, request, handler):
-        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/library"):
+        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/library"):
             self.limits.check(self.limits.source(request), time.monotonic())
         if request.query_string:
             raise web.HTTPBadRequest()
@@ -1064,8 +1106,8 @@ class Relay:
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
         # from transport failures, including when rejected before authentication.
-        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/library"):
-            response.headers[PROTOCOL_HEADER] = "2" if request.path == "/v2/library" else str(PROTOCOL)
+        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/library"):
+            response.headers[PROTOCOL_HEADER] = "2" if request.path.startswith("/v2/") else str(PROTOCOL)
             response.headers["Cache-Control"] = "no-store"
         if request.path == "/v1/ticket" and request.headers.getall("Origin", []) == [self.cfg.foundry_origin]:
             response.headers.update({
@@ -1317,7 +1359,7 @@ class Relay:
             await ws.close()
         return ws
 
-    async def browser_events(self, request):
+    async def browser_viewer(self, request):
         # An authorised browser cannot supply a WebSocket Authorization header.
         # Pin the viewer origin first, then require the correct world AND token.
         origins = request.headers.getall("Origin", [])
@@ -1338,6 +1380,20 @@ class Relay:
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):
                 raise ValueError()
+            if request.path == "/v2/browser-library":
+                secret = auth["token"]
+                bridge = self.library_match(secret)
+                if bridge.gm or bridge.world != auth["world"]:
+                    raise ValueError()
+
+                def current():
+                    try:
+                        return self.library_match(secret, bridge) is bridge and not ws.closed
+                    except web.HTTPException:
+                        return False
+
+                await bridge.serve(ws, current=current, layout=True, browser=True)
+                return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:
                 raise ValueError()
@@ -1346,7 +1402,7 @@ class Relay:
             if not publisher or publisher[1].closed or user in world.desktops:
                 raise ValueError()
             return await self.stream(ws, world, user, publisher[0], True, True, True, browser=True)
-        except (TypeError, ValueError, RecursionError, ConnectionError, asyncio.TimeoutError, aiohttp.WSMessageTypeError):
+        except (web.HTTPException, TypeError, ValueError, RecursionError, ConnectionError, asyncio.TimeoutError, aiohttp.WSMessageTypeError):
             if ws.prepared:
                 await ws.close(code=1008)
         finally:
@@ -1443,7 +1499,8 @@ def application(config):
                     web.options("/v1/ticket", relay.ticket),
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),
-                    web.get("/v1/browser-events", relay.browser_events, allow_head=False),
+                    web.get("/v1/browser-events", relay.browser_viewer, allow_head=False),
+                    web.get("/v2/browser-library", relay.browser_viewer, allow_head=False),
                     web.get("/v2/library", relay.library, allow_head=False)])
     if relay.snapshots:
         app.cleanup_ctx.append(relay.snapshot_cleanup)
