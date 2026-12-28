@@ -65,6 +65,7 @@ class Config:
     auth_global_per_minute: int = 600
     trusted_proxies: tuple[str, ...] = ()
     snapshots: SnapshotConfig | None = None
+    pwq_origins: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not self.worlds or len({w.world for w in self.worlds}) != len(self.worlds):
@@ -82,6 +83,15 @@ class Config:
         if self.tls_certificate is not None or self.tls_key is not None:
             if not all(isinstance(v, str) and v.strip() for v in (self.tls_certificate, self.tls_key)):
                 raise ValueError("Configure both TLS paths or omit both.")
+        for allowed in self.pwq_origins:
+            if (not isinstance(allowed, str) or not allowed.isascii()
+                    or any(c.isspace() or c in "*\\%" for c in allowed)):
+                raise ValueError("Use exact HTTPS origins for PWQ viewers.")
+            parsed = urlsplit(allowed)
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                    or allowed != "https://" + parsed.netloc or parsed.netloc.endswith(":")
+                    or parsed.port == 0):
+                raise ValueError("PWQ origins must omit paths, credentials and wildcards.")
         if not isinstance(self.foundry_origin, str) or not isinstance(self.foundry_url, str):
             raise ValueError("Expected Foundry URLs as strings.")
         origin = urlsplit(self.foundry_origin)
@@ -108,6 +118,10 @@ class Config:
             if type(data["snapshots"]) is not dict:
                 raise ValueError("Omit snapshots or supply private storage settings.")
             data["snapshots"] = SnapshotConfig(**data["snapshots"])
+        if "pwq_origins" in data:
+            if not isinstance(data["pwq_origins"], list):
+                raise ValueError("Expected a list of PWQ HTTPS origins.")
+            data["pwq_origins"] = tuple(data["pwq_origins"])
         if "trusted_proxies" in data:
             if not isinstance(data["trusted_proxies"], list):
                 raise ValueError("Expected a list of trusted proxy IP addresses.")
@@ -1041,7 +1055,7 @@ class Relay:
 
     @web.middleware
     async def guard(self, request, handler):
-        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v2/library"):
+        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/library"):
             self.limits.check(self.limits.source(request), time.monotonic())
         if request.query_string:
             raise web.HTTPBadRequest()
@@ -1050,7 +1064,7 @@ class Relay:
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
         # from transport failures, including when rejected before authentication.
-        if request.path in ("/v1/ticket", "/v1/events", "/v2/library"):
+        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/library"):
             response.headers[PROTOCOL_HEADER] = "2" if request.path == "/v2/library" else str(PROTOCOL)
             response.headers["Cache-Control"] = "no-store"
         if request.path == "/v1/ticket" and request.headers.getall("Origin", []) == [self.cfg.foundry_origin]:
@@ -1303,6 +1317,44 @@ class Relay:
             await ws.close()
         return ws
 
+    async def browser_events(self, request):
+        # An authorised browser cannot supply a WebSocket Authorization header.
+        # Pin the viewer origin first, then require the correct world AND token.
+        origins = request.headers.getall("Origin", [])
+        if len(origins) != 1 or origins[0] not in self.cfg.pwq_origins or "Authorization" in request.headers:
+            raise web.HTTPForbidden()
+        if self.pending >= 64:
+            raise limited(5)
+        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=256, timeout=2)
+        try:
+            self.pending += 1
+            try:
+                await ws.prepare(request)
+                self.sockets.add(ws)
+                auth = json.loads(await ws.receive_str(timeout=5))
+            finally:
+                self.pending -= 1
+            if (type(auth) is not dict or set(auth) != {"world", "token"}
+                    or not valid_id(auth["world"]) or type(auth["token"]) is not str
+                    or not HEX.fullmatch(auth["token"])):
+                raise ValueError()
+            match = self.subscriber(auth["token"])
+            if not match or match[0].cfg.world != auth["world"]:
+                raise ValueError()
+            world, user = match
+            publisher = world.publisher(user)
+            if not publisher or publisher[1].closed or user in world.desktops:
+                raise ValueError()
+            return await self.stream(ws, world, user, publisher[0], True, True, True, browser=True)
+        except (TypeError, ValueError, RecursionError, ConnectionError, asyncio.TimeoutError, aiohttp.WSMessageTypeError):
+            if ws.prepared:
+                await ws.close(code=1008)
+        finally:
+            self.sockets.discard(ws)
+            if ws.prepared:
+                await ws.close()
+        return ws
+
     async def events(self, request):
         if "Origin" in request.headers:
             raise web.HTTPForbidden()
@@ -1327,15 +1379,24 @@ class Relay:
                 or world.publisher(user) != publisher or publisher[1].closed):
             await ws.close(code=1008)
             return ws
+        return await self.stream(ws, world, user, version,
+                                 request.headers.getall("X-PWQ-Rolls", []) == ["1"],
+                                 request.headers.getall("X-PWQ-Dice", []) == ["1"],
+                                 request.headers.getall("X-PWQ-Die-Style", []) == ["1"])
+
+    async def stream(self, ws, world, user, version, rolls, dice, styled, *, browser=False):
+        # No yield between checking the registration and occupying its sole slot.
         self.sockets.add(ws)
         world.desktops[user] = version, ws
-        if request.headers.getall("X-PWQ-Rolls", []) == ["1"]:
+        if rolls:
             world.detailed_rolls.add(ws)
-            if request.headers.getall("X-PWQ-Dice", []) == ["1"]:
+            if dice:
                 world.dice_details.add(ws)
-            if request.headers.getall("X-PWQ-Die-Style", []) == ["1"]:
+            if styled:
                 world.styled_rolls.add(ws)
         try:
+            if browser:
+                await asyncio.wait_for(ws.send_json({"ready": True, "protocol": PROTOCOL}), 3)
             await world.notify(user)
             # The desktop endpoint is receive-only. aiohttp handles pongs.
             async for _ in ws:
@@ -1382,6 +1443,7 @@ def application(config):
                     web.options("/v1/ticket", relay.ticket),
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),
+                    web.get("/v1/browser-events", relay.browser_events, allow_head=False),
                     web.get("/v2/library", relay.library, allow_head=False)])
     if relay.snapshots:
         app.cleanup_ctx.append(relay.snapshot_cleanup)

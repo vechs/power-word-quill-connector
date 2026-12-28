@@ -17,6 +17,7 @@ from multidict import CIMultiDict
 from server import AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response
 
 ORIGIN = "https://table.example.org"
+PORTAL = "https://quill.example.org"
 GM = "a" * 64
 SECOND_GM = "f" * 64
 THREE = "d" * 64
@@ -129,6 +130,15 @@ class Configuration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(OSError):
             old.tls_context(Path(folder))
 
+    def test_only_explicit_https_portal_origins(self):
+        base = f"world: game\ngm_secret: '{GM}'\n"
+        self.assertEqual(self.read(base).pwq_origins, ())
+        self.assertEqual(self.read(base + f"pwq_origins: [{PORTAL}]").pwq_origins, (PORTAL,))
+        for value in ["http://demo", "https://*", "https://example.org/demo", PORTAL + "/",
+                      "https://u:p@example.org", "https://example.org:99999", None]:
+            with self.assertRaises(ValueError):
+                self.read(base + "pwq_origins: " + json.dumps([value]))
+
     def test_invalid_configs_fail_closed(self):
         base = f"worlds:\n  - world: game\n    gm_secret: '{GM}'\n"
         for data in ["worlds: []", "worlds: {}", base + "tls_key: key.pem",
@@ -197,7 +207,7 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(mock.close)
         config = Config(ORIGIN, (World("game", GM), World("table", SECOND_GM)),
                         foundry_url=str(mock.make_url("/")), tls_certificate="cert.pem", tls_key="key.pem",
-                        auth_attempts_per_minute=40)
+                        auth_attempts_per_minute=40, pwq_origins=(PORTAL,))
         server = TestServer(application(config))
         await server.start_server(ssl=config.tls_context(self.cert.parent))
         # After a peer-initiated WebSocket close, older asyncio versions
@@ -291,6 +301,30 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class Session(RelayFixture):
+    async def test_browser_requires_origin_world_and_live_player(self):
+        route = "/v1/browser-events"
+        for origin in [None, ORIGIN, "null", PORTAL + ".other.org"]:
+            with self.assertRaises(aiohttp.WSServerHandshakeError) as error:
+                await self.client.ws_connect(route, origin=origin)
+            self.assertEqual(error.exception.status, 403)
+        gm = await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        for auth in [{"world": "table", "token": ONE}, {"world": "game", "token": GM},
+                     {"world": "game", "token": ONE, "extra": True}, {}]:
+            async with self.client.ws_connect(route, origin=PORTAL) as viewer:
+                await viewer.send_json(auth)
+                self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+        async with self.client.ws_connect(route, origin=PORTAL) as viewer:
+            await viewer.send_json({"world": "game", "token": ONE})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 1})
+            self.assertEqual(await publisher.receive_json(timeout=2), {"listening": True, "dice": 1, "dieStyle": 1})
+            await self.desktop(ONE, 409)
+            await publisher.send_json(EVENT)
+            self.assertEqual(await viewer.receive_json(timeout=2), EVENT)
+            await gm.send_json({"players": []})
+            self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+
     async def test_private_library_is_separate_from_events_and_revoked(self):
         await self.library(ONE, 503)
         await self.library(ONE, 426, protocol="1")

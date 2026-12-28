@@ -16,6 +16,10 @@ auth_global_per_minute: 600
 # ensure it sets X-Forwarded-For. The relay uses the last address only.
 trusted_proxies: []
 
+# Optional live viewers. List only trusted PWQ web origins, e.g.
+# ["https://quill.example.org"]. Omit paths, wildcards and trailing slashes.
+pwq_origins: []
+
 # Optional read-only offline library. Omit to disable (default). Use a private
 # directory owned by the relay. See SNAPSHOTS.md before enabling storage.
 # snapshots:
