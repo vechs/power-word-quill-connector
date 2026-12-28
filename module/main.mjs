@@ -109,12 +109,40 @@ function libraryForm(saved, gm) {
     ${key}<p>Clear this checkbox and select Save and connect to revoke access.</p></fieldset>`;
 }
 
+// A PWQ preset is a local clipboard transfer, never an authority to change a
+// world's address, enrol a GM, or silently replace a player's registration.
+function playerSetup(input, url, relay, secret) {
+  const setup = JSON.parse(input);
+  const player = game.user;
+  if (Object.keys(setup).sort().join() !== "pwq,relay,token,world" ||
+      setup.pwq !== 1 || typeof setup.token !== "string" || !HEX.test(setup.token) ||
+      typeof setup.world !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(setup.world) ||
+      setup.relay !== url || new URL(url).origin !== url) throw Error();
+  const current = () => game.user === player && !player.isGM && game.world.id === setup.world &&
+    endpoint(game.settings.get(MODULE, "relay")) === url && endpoint(relay.value.trim()) === url &&
+    secret.value.trim() === input;
+  return { token: setup.token, current };
+}
+
 async function register(button) {
   const { relay, secret } = button.form.elements;
   try {
     const url = endpoint(relay.value.trim());
     const saved = savedConnection();
-    const token = secret.value.trim() || saved?.token;
+    const input = secret.value.trim();
+    const setup = input.startsWith("{") ? playerSetup(input, url, relay, secret) : null;
+    if (setup) {
+      if (!setup.current()) {
+        return ui.notifications.error("The PWQ player setup must match this world and its GM-configured relay.");
+      }
+      if (!await foundry.applications.api.DialogV2.confirm({
+        window: { title: "Authorise PWQ for this player?" },
+        content: "<p>Only accept a setup you copied from your own PWQ account. This replaces any previous player token and grants access to the selected public events and optional library.</p>",
+        defaultYes: false
+      })) return;
+      if (!setup.current()) throw Error();
+    }
+    const token = setup?.token || input || saved?.token;
     if (!HEX.test(token)) throw Error();
     if (saved && saved.url !== url && token === saved.token) {
       return ui.notifications.error("Enter a new key when changing relay addresses.");
@@ -143,13 +171,16 @@ async function register(button) {
       await game.settings.set(MODULE, "relay", url);
     } else {
       const hash = await verifier(token);
+      if (setup && !setup.current()) throw Error();
       const changed = game.user.getFlag(MODULE, "verifier") !== hash;
       if (changed && !secret.value.trim()) {
         return ui.notifications.error("Registration changed. Enter the current player token.");
       }
       await saveFilters(button);
+      if (setup && !setup.current()) throw Error();
       if (changed) await game.user.setFlag(MODULE, "verifier", hash);
     }
+    if (setup && !setup.current()) throw Error();
     await storeConnection({ url, token, ...(access ? { library: access } : {}), ...(recorder ? { recorder } : {}) });
     if (saved?.url !== url || saved?.token !== token || saved?.library !== access) revokeLibrary();
     return restart();
@@ -185,17 +216,17 @@ Hooks.once("init", () => {
       try { saved = savedConnection(); } catch { /* Allow recovery through the form. */ }
       const address = (saved?.url ?? game.settings.get(MODULE, "relay"))
         .replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      const label = gm ? "GM relay key" : "Player token";
+      const label = gm ? "GM relay key" : "Player token or PWQ setup";
       const hint = gm
         ? "Connect the relay once. Players register themselves automatically. The key stays in this browser for your world and GM account. Use a trusted, separate browser profile."
-        : "Verify the relay address matches Power Word Quill, then paste your player token. This browser remembers it for your world and user. Only public events are shared while your recorder is connected.";
+        : "Verify the relay address matches Power Word Quill, then paste your own PWQ setup or player token. This browser remembers it for your world and user. Only public events are shared while your recorder is connected.";
       super({
         window: { title: "PW: Quill (Connector)" },
         position: { width: 520 },
         content: `<p>${hint}</p>
           <p>Protocol ${PROTOCOL} · <span data-call-notes-status role="status">${status}</span></p>
           <label>Relay URL <input type="url" name="relay" value="${address}" placeholder="https://relay.example.org"></label>
-          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="64"
+          <label>${label} <input type="password" name="secret" autocomplete="new-password" maxlength="${gm ? 64 : 1024}"
             placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
           ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
           ${libraryForm(saved, gm)}

@@ -19,7 +19,7 @@ const player = {
 let instance = 0;
 
 // A fresh module and settings registry per login, retaining browser storage.
-async function login(user, activeGM = gm, world = "table", responses = []) {
+async function login(user, activeGM = gm, world = "table", responses = [], relay = "https://unconfirmed.example.org") {
   const hooks = {}, registrations = new Map(), requests = [], sockets = [], errors = [];
   let menu;
   const on = (name, callback) => { hooks[name] = callback; };
@@ -30,7 +30,7 @@ async function login(user, activeGM = gm, world = "table", responses = []) {
     },
     registerMenu(_, name, config) { menu = config.type; },
     get(_, name) {
-      if (name === "relay") return "https://unconfirmed.example.org";
+      if (name === "relay") return relay;
       return local.get(name) ?? registrations.get(name).default;
     },
     async set(_, name, value) {
@@ -163,4 +163,45 @@ test("waiting for the relay does not exhaust retries during GM roster sync", asy
   const revoked = await login(player);
   assert.equal(revoked.requests.length, 0);
   assert.match(revoked.errors[0], /Registration has changed/);
+});
+
+test("clipboard setup requires this player, world, relay and explicit approval", async () => {
+  const user = { ...player, hash: undefined, async setFlag(_, name, value) {
+    assert.equal(name, "verifier");
+    this.hash = value;
+  } };
+  local.clear();
+  legacy.clear();
+  const guest = await login(user, gm, "table", [], url);
+  const dialog = guest.dialog();
+  const form = { elements: { relay: { value: url }, secret: { value: "" } } };
+  for (const [, field] of dialog.content.matchAll(/name="(event-\w+)"/g)) form.elements[field] = { checked: true };
+  const submit = async changes => {
+    form.elements.secret.value = JSON.stringify({ pwq: 1, relay: url, world: "table", token, ...changes });
+    await dialog.buttons[0].callback(null, { form });
+  };
+  let confirmations = 0;
+  foundry.applications.api.DialogV2.confirm = async () => { confirmations++; return false; };
+  for (const changes of [{ pwq: 2 }, { extra: true }, { world: "other" }, { relay: url + "/path" }, { token: 1 }]) {
+    await submit(changes);
+  }
+  form.elements.relay.value = "https://other.example.org";
+  await submit({ relay: form.elements.relay.value });
+  form.elements.relay.value = url;
+  assert.equal(confirmations, 0);
+  await submit({});
+  assert.equal(confirmations, 1);
+  foundry.applications.api.DialogV2.confirm = async () => { game.world.id = "other"; return true; };
+  await submit({});
+  game.world.id = "table";
+  assert.equal(user.hash, undefined);
+  assert.equal(local.size, 0);
+  assert.equal(guest.requests.length, 0);
+  foundry.applications.api.DialogV2.confirm = async () => true;
+  await submit({});
+  assert.equal(user.hash, hash);
+  authenticate(guest, token);
+  assert.ok(!guest.dialog().content.includes(token));
+  assert.ok(!guest.errors.join().includes(token));
+  guest.hooks.pagehide();
 });
