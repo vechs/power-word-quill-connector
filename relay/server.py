@@ -13,6 +13,7 @@ import json
 from math import ceil
 from pathlib import Path
 import re
+import unicodedata
 import secrets
 import sqlite3
 import ssl
@@ -312,6 +313,46 @@ def sequence(value):
     return type(value) is int and 0 < value < 2**53
 
 
+def valid_wizard(request):
+    """Only closed, bounded PF2e schemas may reach a GM review dialog."""
+    def text(value, description=False):
+        return (type(value) is str and
+                (len(value) <= 3000 if description else 1 <= len(value) <= 80 and value.strip() == value) and
+                not re.search(r"[<>]|@[\w.:-]+\s*\[|\[\[|\]\]|\{\{|[a-fA-F0-9]{64}", value) and
+                not any(unicodedata.category(c) in ("Cc", "Cf", "Cs") and
+                        not (description and c == "\n") for c in value))
+
+    def integer(value, low, high):
+        return type(value) is int and low <= value <= high
+
+    if type(request) is not dict or set(request) != {"op", "draft"} or request["op"] != "wizard":
+        return False
+    d = request["draft"]
+    common = {"kind", "system", "name", "description"}
+    if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
+            not text(d.get("description"), True)):
+        return False
+    if d.get("kind") == "item":
+        return (set(d) == common | {"level", "price_gp", "rarity", "bulk"} and
+                integer(d["level"], 0, 30) and integer(d["price_gp"], 0, 1000000) and
+                d["rarity"] in ("common", "uncommon", "rare", "unique") and
+                d["bulk"] in ("0", "L", "1", "2", "3", "4", "5"))
+    if d.get("kind") == "monster":
+        stats = {"fortitude", "reflex", "will", "perception", "attack"}
+        return (set(d) == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
+                integer(d["level"], -1, 25) and integer(d["hp"], 1, 5000) and integer(d["ac"], 1, 80) and
+                integer(d["speed"], 0, 200) and all(integer(d[k], -10, 60) for k in stats) and
+                text(d["strike"]) and type(d["damage"]) is str and
+                re.fullmatch(r"(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?", d["damage"]) is not None and
+                d["damage_type"] in ("slashing", "piercing", "bludgeoning", "fire", "cold", "electricity"))
+    return (d.get("kind") == "encounter" and set(d) == common | {"party_level", "party_size", "creatures"} and
+            integer(d["party_level"], 1, 20) and integer(d["party_size"], 1, 12) and
+            type(d["creatures"]) is list and 1 <= len(d["creatures"]) <= 12 and
+            all(type(c) is dict and set(c) == {"name", "level", "count"} and text(c["name"]) and
+                integer(c["level"], -1, 25) and abs(c["level"] - d["party_level"]) <= 4 and
+                integer(c["count"], 1, 20) for c in d["creatures"]))
+
+
 def valid_request(data, sync=False, levels=False):
     if type(data) is not dict:
         return False
@@ -580,7 +621,7 @@ class Library:
         self.sync = False
         self.current = None
         self.reader = None
-        self.browser = False
+        self.browser = self.wizard = False
         self.listed = {}
         self.session = None
         self.pending = None
@@ -608,7 +649,7 @@ class Library:
             self.snapshots.abandon_delta(self.grant)
         if self.timer:
             self.timer.cancel()
-        self.browser = False
+        self.browser = self.wizard = False
         self.listed.clear()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
@@ -793,6 +834,8 @@ class Library:
                 else:
                     self.clear_plan()
                     self.snapshots.revoke(self.world, self.user)
+            if self.wizard:
+                return  # Never return directory changes to a create-only session.
             if self.pending:
                 self.delta = delta and (not self.invalidated or self.delta)
                 self.invalidated = True
@@ -812,6 +855,17 @@ class Library:
         if len(payload.encode()) > LIBRARY_LIMIT:
             raise ValueError()
         data = json.loads(payload)
+        if self.wizard:
+            reader = self.reader
+            # Newer replies and older-module errors alike disclose only a status.
+            status = "failed"
+            if (type(data) is dict and set(data) == {"op", "status"} and data["op"] == "result" and
+                    data["status"] in ("created", "rejected", "conflict")):
+                status = data["status"]
+            if self.current():
+                await asyncio.wait_for(reader.send_json({"op": "result", "status": status}), 3)
+            await reader.close()
+            return
         if not valid_response(data, self.pending, self.world, self.user, self.gm, self.sync):
             # Drop the entire projection on a malformed live pack read. A
             # formatting defect in one entry must not kill the event socket.
@@ -833,20 +887,30 @@ class Library:
                 return  # Already replaced the pending payload with invalidate.
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False):
+    async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False):
+        self.wizard = wizard
         self.browser = browser
         self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
         try:
-            if browser:
+            if wizard:
+                self.timer = asyncio.get_running_loop().call_later(
+                    15, lambda: asyncio.create_task(ws.close(code=1008)))
+                await asyncio.wait_for(ws.send_json({"op": "ready"}), 3)
+            elif browser:
                 await asyncio.wait_for(ws.send_json({"ready": True, "protocol": 2}), 3)
             async for frame in ws:
                 if (self.reader is not ws or self.module.closed or self.pending or
                         frame.type != aiohttp.WSMsgType.TEXT):
                     break
                 request = frame.json()
-                if browser:
+                if wizard:
+                    if not self.gm or not current() or not valid_wizard(request):
+                        await ws.send_json({"op": "result", "status": "failed"})
+                        break
+                    self.timer.cancel()
+                elif browser:
                     if not current():
                         break
                     if (not valid_request(request) or request["op"] not in ("list", "read") or
@@ -863,7 +927,7 @@ class Library:
                         await self.forward(request)
                         continue
                 allow_levels = self.gm and layout and levels and not snapshot
-                if not valid_request(request, self.sync, allow_levels):
+                if not wizard and not valid_request(request, self.sync, allow_levels):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
@@ -879,6 +943,8 @@ class Library:
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
                 envelope = {"library": 2, "session": self.session, "request": request}
+                if wizard:
+                    envelope["wizard"] = 1
                 if snapshot:
                     envelope["snapshot"] = 1
                 if self.sync:
@@ -1097,7 +1163,7 @@ class Relay:
 
     @web.middleware
     async def guard(self, request, handler):
-        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/library"):
+        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/browser-wizard", "/v2/library"):
             self.limits.check(self.limits.source(request), time.monotonic())
         if request.query_string:
             raise web.HTTPBadRequest()
@@ -1106,7 +1172,7 @@ class Relay:
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
         # from transport failures, including when rejected before authentication.
-        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/library"):
+        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/browser-wizard", "/v2/library"):
             response.headers[PROTOCOL_HEADER] = "2" if request.path.startswith("/v2/") else str(PROTOCOL)
             response.headers["Cache-Control"] = "no-store"
         if request.path == "/v1/ticket" and request.headers.getall("Origin", []) == [self.cfg.foundry_origin]:
@@ -1367,23 +1433,27 @@ class Relay:
             raise web.HTTPForbidden()
         if self.pending >= 64:
             raise limited(5)
-        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=256, timeout=2)
+        wizard = request.path == "/v2/browser-wizard"
+        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=32768 if wizard else 256, timeout=2)
         try:
             self.pending += 1
             try:
                 await ws.prepare(request)
                 self.sockets.add(ws)
-                auth = json.loads(await ws.receive_str(timeout=5))
+                frame = await ws.receive_str(timeout=5)
+                if len(frame.encode()) > 256:
+                    raise ValueError()
+                auth = json.loads(frame)
             finally:
                 self.pending -= 1
             if (type(auth) is not dict or set(auth) != {"world", "token"}
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):
                 raise ValueError()
-            if request.path == "/v2/browser-library":
+            if wizard or request.path == "/v2/browser-library":
                 secret = auth["token"]
                 bridge = self.library_match(secret)
-                if bridge.gm or bridge.world != auth["world"]:
+                if bridge.gm != wizard or bridge.world != auth["world"]:
                     raise ValueError()
 
                 def current():
@@ -1392,7 +1462,7 @@ class Relay:
                     except web.HTTPException:
                         return False
 
-                await bridge.serve(ws, current=current, layout=True, browser=True)
+                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard)
                 return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:
@@ -1500,6 +1570,7 @@ def application(config):
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),
                     web.get("/v1/browser-events", relay.browser_viewer, allow_head=False),
+                    web.get("/v2/browser-wizard", relay.browser_viewer, allow_head=False),
                     web.get("/v2/browser-library", relay.browser_viewer, allow_head=False),
                     web.get("/v2/library", relay.library, allow_head=False)])
     if relay.snapshots:

@@ -14,7 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 from multidict import CIMultiDict
 
-from server import AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response
+from server import AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response, valid_wizard
 
 ORIGIN = "https://table.example.org"
 PORTAL = "https://quill.example.org"
@@ -324,6 +324,62 @@ class Session(RelayFixture):
             self.assertEqual(await viewer.receive_json(timeout=2), EVENT)
             await gm.send_json({"players": []})
             self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
+
+    async def test_browser_wizard_gm_only_single_review_no_directory(self):
+        route = "/v2/browser-wizard"
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as denied:
+            await self.client.ws_connect(route, origin=ORIGIN)
+        self.assertEqual(denied.exception.status, 403)
+        gm = await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        await publisher.send_json({"library": 2, "enable": True})
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        auth = {"world": "game", "token": THREE}
+        for invalid in [{**auth, "world": "table"}, *({**auth, "token": t} for t in (GM, ONE, verifier))]:
+            async with self.client.ws_connect(route, origin=PORTAL) as client:
+                await client.send_json(invalid)
+                self.assertEqual((await client.receive(timeout=2)).data, 1008)
+        draft = {"kind": "item", "name": "Shell", "description": "A magic shell. " * 32, "system": "pf2e",
+                 "level": 1, "price_gp": 0, "rarity": "rare", "bulk": "L"}
+        request = {"op": "wizard", "draft": draft}
+        for command in [{"op": "list"}, request]:
+            async with self.client.ws_connect(route, origin=PORTAL) as client:
+                await client.send_json(auth)
+                self.assertEqual(await client.receive_json(timeout=2), {"op": "ready"})
+                await self.library(THREE, 409)
+                await client.send_json(command)
+                packet = await gm.receive_json(timeout=2)
+                if command == request:
+                    self.assertEqual(packet["wizard"], 1)
+                    self.assertEqual(packet["request"], request)
+                    response = {"op": "result", "status": "created"}
+                    await gm.send_json({"library": 2, "session": packet["session"], "invalidate": True})
+                    await gm.send_json({"library": 2, "session": packet["session"],
+                                        "chunk": json.dumps(response), "last": True})
+                    self.assertEqual(await client.receive_json(timeout=2), response)
+                else:
+                    self.assertEqual(await client.receive_json(timeout=2), {"op": "result", "status": "failed"})
+                self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+                if command == request:
+                    packet = await gm.receive_json(timeout=2)
+                self.assertTrue(packet["close"])
+
+    def test_wizard_accepts_only_bounded_pf2e_records(self):
+        shared = {"name": "Crab", "description": "Hides\non the rocks.", "system": "pf2e"}
+        npc = dict(shared, kind="monster", level=-1, hp=10, ac=13, attack=4, speed=20,
+                   perception=3, fortitude=1, reflex=2, will=3, strike="Claw", damage="1d6+3", damage_type="slashing")
+        encounter = dict(shared, kind="encounter", party_level=3, party_size=4,
+                         creatures=[{"name": "Crab", "level": -1, "count": 2}])
+        for draft in [npc, encounter]:
+            request = {"op": "wizard", "draft": draft}
+            self.assertTrue(valid_wizard(request))
+            self.assertFalse(valid_request(request))
+            for override in [{"flags": {}}, {"name": " Crab"}, {"description": "@UUID[Item.shell]"},
+                             {"description": "[[1d20]]"}, {"system": "other"}, {"description": "<b>"},
+                             {"damage": "10d6+101"}, {"hp": True}, {"party_level": 4}, {"creatures": []}]:
+                self.assertFalse(valid_wizard({**request, "draft": {**draft, **override}}))
 
     async def test_browser_library_is_player_only_directory_bound_and_read_only(self):
         route = "/v2/browser-library"
