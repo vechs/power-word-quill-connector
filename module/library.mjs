@@ -1,5 +1,6 @@
 // Opt-in requests run on the paired user's Foundry client. A GM's projection
 // and journal review never transit a player's socket or the chat feed.
+import { createWizard } from "./wizard.mjs";
 import { clean } from "./events.mjs";
 import { inspectPack, packLink, packList } from "./packs.mjs";
 
@@ -770,20 +771,20 @@ function reviewPanel(title, name, text, audience) {
   </section>`;
 }
 
-function review(request, previous, recipients, signal) {
+function review(request, previous, recipients, signal, creation) {
   return new Promise(resolve => {
     const dialog = new foundry.applications.api.DialogV2({
-      window: { title: "Power Word Quill · Review journal publication" }, modal: true,
+      window: { title: creation ? "Power Word Quill · Review creation" : "Power Word Quill · Review journal publication" }, modal: true,
       position: { width: previous ? 820 : 560 },
-      content: `<p>${previous ? "Replace this handout" : "Create a new handout"} in ${escape(game.world.id)}?</p>
+      content: `<p>${previous ? "Replace this handout" : "Create a new " + (creation ?? "handout")} in ${escape(game.world.id)}?</p>
         ${previous && previous.audience !== recipients ? "<p><strong>Visibility will change.</strong> Check who will have access.</p>" : ""}
         <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
-          ${reviewPanel("Proposed handout", request.name, request.text, recipients)}
+          ${reviewPanel("Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
         </div>`,
       buttons: [
         { action: "reject", label: "Reject", default: true, callback: () => finish(false) },
-        { action: "publish", label: "Publish", callback: () => finish(true) }
+        { action: "publish", label: creation ? "Create" : "Publish", callback: () => finish(true) }
       ]
     });
     const timeout = setTimeout(cancel, 90000);
@@ -1086,7 +1087,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout, levels }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -1127,6 +1128,10 @@ export class Library {
           !ID.test(request.level))) response = fail("denied");
       else if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
           (!reading && !pack) || request.uuid?.startsWith("Scene."))) response = fail("denied");
+      else if (wizard !== undefined) {
+        response = wizard === 1 && this.gm && !sync && !snapshot
+          ? await createWizard(request, active, signal, review, escape) : fail("denied");
+      }
       else if (request.op === "publish" && this.gm) response = await publish(request, active, signal);
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
@@ -1158,7 +1163,7 @@ export class Library {
     if (signal.aborted) return;
     if (!this.valid()) return this.socket.close();
     this.current = undefined;
-    if (this.epoch !== epoch && request.op !== "publish") {
+    if (this.epoch !== epoch && request.op !== "publish" && request.op !== "wizard") {
       // An unrelated edit does not revoke this reader. Still return denied
       // if the requested document itself disappeared or lost permission.
       const denied = response.code === "denied" ||
