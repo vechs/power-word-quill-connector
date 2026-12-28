@@ -451,6 +451,31 @@ test("world journals preserve page order and independently authorise every read"
   assert.equal((await run({ op: "read", uuid: page.uuid })).doc.uuid, page.uuid);
 });
 
+test("live reads recheck the book, page, actor and permitted inventory after hashing", async () => {
+  for (const revoke of [
+    ({ journal }) => { journal.visible = false; },
+    ({ page }) => { page.ownership.reader = 0; },
+    ({ journal, page }) => { journal.pages[0] = { ...page }; },
+    ({ game, journal }) => { game.journal[0] = { ...journal }; }
+  ]) {
+    const state = fixture();
+    const pending = state.run({ op: "read", uuid: state.page.uuid });
+    revoke(state);
+    assert.deepEqual(await pending, { op: "error", code: "denied" });
+  }
+  for (const revoke of [
+    actor => { actor.visible = false; },
+    actor => { actor.items[0].visible = false; },
+    actor => { actor.items[0].name = "Hidden"; }
+  ]) {
+    const { game, run } = fixture();
+    const actor = game.actors[0];
+    const pending = run({ op: "read", uuid: actor.uuid });
+    revoke(actor);
+    assert.deepEqual(await pending, { op: "error", code: "denied" });
+  }
+});
+
 test("actor values are numeric, owned, live and negotiated", async () => {
   const { game, run } = fixture();
   const actor = game.actors[0], read = { op: "read", uuid: actor.uuid };

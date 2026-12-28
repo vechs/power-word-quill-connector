@@ -657,7 +657,8 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const { row, doc } = record;
     let body, selectedLevel, pins = record.pins;
     const item = row.kind === "item";
-    const modified = item && doc._stats?.modifiedTime;
+    const book = row.kind === "journal" ? doc.parent : null;
+    const modified = doc._stats?.modifiedTime;
     const known = item && identified(doc);
     const links = snapshot ? null : resolve;
     if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links, doc);
@@ -700,6 +701,21 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
           readableName(doc, gm, "item") !== row.name || identified(doc) !== known ||
           doc._stats?.modifiedTime !== modified || (gm && !fullGM())) return fail("denied");
     }
+    // Live page and actor projections also yield to the asynchronous digest.
+    // The module hook epoch alone cannot detect a permission change that
+    // arrives before a delayed hook. Recheck the same objects synchronously.
+    if (row.kind === "journal" && (!book || doc.parent !== book ||
+        find(game.journal, book.id) !== book || book.uuid !== rootOf(uuid) ||
+        readableName(book, gm, "journal") !== row.parent || find(book.pages, doc.id) !== doc ||
+        doc.uuid !== uuid || readableName(doc, gm, "journal") !== row.name ||
+        doc._stats?.modifiedTime !== modified || journalView(gm)(doc) !== (row.subtype ?? "native"))) return fail("denied");
+    if (row.kind === "actor" && (find(game.actors, doc.id) !== doc || doc.uuid !== uuid ||
+        readableName(doc, gm, "actor") !== row.name || doc._stats?.modifiedTime !== modified ||
+        row.links.some(id => {
+          const entry = rows.get(id);
+          return !entry || entry.doc.uuid !== id || find(doc.items, entry.doc.id) !== entry.doc ||
+            readableName(entry.doc, gm, "item") !== entry.row.name;
+        }))) return fail("denied");
     if (selectedLevel && (doc.levels?.get(selectedLevel.id) !== selectedLevel ||
         JSON.stringify(availableLevels(doc)) !== JSON.stringify(record.levels))) return fail("denied");
     if (row.kind === "scene") {
@@ -717,10 +733,6 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
       if (current !== doc || !permitted(doc, gm) ||
           (gm ? !fullGM() : row.kind !== "actor" || !ownsActor(doc))) return fail("denied");
     }
-    // A permission change can land while WebCrypto completes. Recheck the
-    // entire access path before handing a persistent copy to the relay.
-    // Item snapshots already passed the stricter identity check above.
-    if (snapshot && !item && !resolveLink(uuid, gm, journalView(gm))) return fail("denied");
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
   const docs = Array.from(rows.values());
