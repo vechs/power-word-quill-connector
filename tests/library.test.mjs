@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { journalBody } from "../module/library.mjs";
+import { journalBody, journalCoverage } from "../module/library.mjs";
 import { gm, fixture, markup, documentOf, element, leaf, MEJ, monk } from "./library-fixture.mjs";
 
 test("inert journal extraction drops unsupported wrappers, hidden text and inline enrichers", () => {
@@ -752,4 +752,21 @@ test("mixed Adventure Books keep every readable media page without exporting ass
   assert.deepEqual(await names(), [page.name]);
   journal.flags[MEJ]["sheet-settings"] = {tabs:{description:{shown:false}}};
   assert.deepEqual(await names(), []);
+});
+
+
+test("local visibility checks count only supported current world pages without reading denied bodies", async () => {
+  const { journal, hidden, page, run } = fixture();
+  Object.defineProperty(hidden, "text", { get() { assert.fail("denied content"); } });
+  hidden.flags = { [MEJ]: { type: "place" } };
+  const media = documentOf(journal.uuid + ".JournalEntryPage.map", "Map", 2,
+    { type:"image", src:"/private/path", parent:journal });
+  journal.pages.push(media, { ...page, parent:{...journal} },
+    { ...page, id:"wrong", uuid:"JournalEntry.different.JournalEntryPage.wrong" });
+  assert.deepEqual(journalCoverage(), {journals:1, text:1, media:1, enhanced:0});
+  const list = await run({op:"list"});
+  assert.deepEqual(list.docs.filter(row => row.kind === "journal").map(row => row.uuid), [page.uuid,media.uuid]);
+  media.visible = false;
+  page.ownership.reader = 0;
+  assert.deepEqual(journalCoverage(), {journals:0, text:0, media:0, enhanced:0});
 });

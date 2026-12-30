@@ -1,6 +1,6 @@
 import { clean, Encounters, FILTERS, markersEnabled, project } from "./events.mjs";
 
-import { digest, fullGM, Library } from "./library.mjs";
+import { digest, fullGM, journalCoverage, Library } from "./library.mjs";
 
 const MODULE = "power-word-quill-connector";
 const PROTOCOL = 1;
@@ -230,6 +230,11 @@ Hooks.once("init", () => {
             placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
           ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
           ${libraryForm(saved, gm)}
+          <details data-pwq-journals><summary>Check journal visibility</summary>
+            <p role="status"></p>
+            <p>World journals only. For missing pages, check permanent Observer access to the journal and page,
+              the page type and any Enhanced Journal description settings. Media opens in Foundry.</p>
+          </details>
           ${gm && !fullGM() ? "" : filterForm()}`,
         buttons: [
           { action: "save", label: "Save and connect", callback: (_, button) => register(button) },
@@ -243,6 +248,21 @@ Hooks.once("init", () => {
           } }]),
           { action: "forget", label: "Disconnect and forget", callback: unregister }
         ]
+      });
+      this.addEventListener?.("render", () => {
+        const details = this.element.querySelector("[data-pwq-journals]");
+        details?.addEventListener("toggle", () => {
+          if (!details.open) return;
+          const out = details.querySelector('[role="status"]');
+          out.textContent = "Journal check unavailable. Connect as a player or active GM.";
+          try {
+            const counts = journalCoverage();
+            if (counts) out.textContent = [
+              counts.journals + " journals", counts.text + " text pages",
+              counts.media + " media references", counts.enhanced + " enhanced descriptions"
+            ].join(" · ");
+          } catch { /* No raw exceptions or document details in the dialog. */ }
+        });
       });
     }
   }

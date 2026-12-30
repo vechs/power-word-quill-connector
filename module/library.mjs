@@ -354,6 +354,38 @@ function journalView(gm) {
   };
 }
 
+// Apply the same parent, page and sheet gates to the directory, links,
+// map pins and local coverage. Never inspect the body of a denied page.
+function worldPage(entry, page, gm, view) {
+  if (!page || page.parent !== entry || page.documentName !== "JournalEntryPage" ||
+      page.uuid !== entry.uuid + ".JournalEntryPage." + page.id ||
+      !readableName(page, gm, "journal")) return;
+  return view(page);
+}
+
+// Run only on explicit disclosure in the configuration dialog. No names,
+// identifiers, inaccessible counts, format guesses or other data go to PWQ.
+export function journalCoverage() {
+  const gm = fullGM();
+  if (!gm && game.user.isGM) return;
+  const view = journalView(gm);
+  const counts = { journals: 0, text: 0, media: 0, enhanced: 0 };
+  for (const entry of game.journal) {
+    if (!readableName(entry, gm, "journal")) continue;
+    let visible = false;
+    for (const page of entry.pages) {
+      const subtype = worldPage(entry, page, gm, view);
+      if (!subtype) continue;
+      visible = true;
+      if (subtype !== "native") counts.enhanced++;
+      else if (MEDIA.has(page.type)) counts.media++;
+      else counts.text++;
+    }
+    if (visible) counts.journals++;
+  }
+  return counts;
+}
+
 function handouts(entry) {
   const { OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   return entry?.getFlag?.(MODULE, MARK) === 2 && !enhanced(entry) &&
@@ -465,15 +497,14 @@ function resolveLink(uuid, gm, view) {
       let page;
       const compare = bookOrder(entry);
       for (const candidate of entry.pages) {
-        if ((!page || compare(candidate, page) < 0) && view(candidate) &&
-            readableName(candidate, gm, "journal")) page = candidate;
+        if ((!page || compare(candidate, page) < 0) && worldPage(entry, candidate, gm, view)) page = candidate;
       }
       if (page) return { uuid: page.uuid, name };
       return;
     }
     if (child !== "JournalEntryPage") return;
     const page = find(entry.pages, childId);
-    if (page && view(page)) return target(page, "journal");
+    if (worldPage(entry, page, gm, view)) return target(page, "journal");
   } else if (type === "Item" && !child) return target(find(game.items, id), "item");
   else if (type === "Scene" && !child) {
     const scene = find(game.scenes, id);
@@ -661,7 +692,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
     const pages = children(entry, entry.pages);
     for (const page of uuid ? pages : Array.from(pages).sort(bookOrder(entry))) {
-      const subtype = view(page);
+      const subtype = worldPage(entry, page, gm, view);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));
       if (record && !roots && !firstPages.has(entry.uuid)) firstPages.set(entry.uuid, page.uuid);
