@@ -322,6 +322,9 @@ Open the PF2e world in Foundry as the active full GM. Enable **Allow desktop lib
 
 Review each proposal in Foundry. **Reject** is the default and the dialog expires after 90 seconds. **Create** makes a new GM-only equipment item, NPC with one melee strike, or encounter journal with a roster and XP total. A creature name alone cannot identify an actor, so encounters leave tokens and combat unchanged. A lost confirmation may mean the document was created. Check Foundry before trying again.
 
+Experimental local options in the Foundry review support **Treasure**, **Add an action** for a one-, two- or three-action NPC ability and **Stage linked encounter**. The last option appears when every group has an eligible world NPC at the proposed level. Select by exact actor ID from up to 256 matching NPCs per group. Leave every group blank for a plain roster. A second approval shows the exact local additions. The relay receives only the final status. Both reviews must finish within the relay deadline. Changes to the selected actors, active GM or world cancel the proposal. The linked journal is for private preparation. It never starts combat or places tokens. Verify PF2e data preparation in a disposable v14 world before relying on these options.
+
+
 ## Protocol
 
 - GM and player browsers use `POST /v1/ticket` with a bearer header and the configured Foundry Origin. The body includes integer `protocol: 1` with the world, role and user. The client verifies the returned protocol before opening its socket. An opaque one-use ticket expires after 15 seconds. The first frame on `/v1/module` consumes it, keeping credentials out of URLs.

@@ -855,7 +855,7 @@ function reviewPanel(title, name, text, audience) {
   </section>`;
 }
 
-function review(request, previous, recipients, signal, creation) {
+function review(request, previous, recipients, signal, creation, options) {
   return new Promise(resolve => {
     const dialog = new foundry.applications.api.DialogV2({
       window: { title: creation ? "Power Word Quill · Review creation" : "Power Word Quill · Review journal publication" }, modal: true,
@@ -865,10 +865,12 @@ function review(request, previous, recipients, signal, creation) {
         <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
           ${reviewPanel("Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
-        </div>`,
+        </div>
+        ${options?.content ?? ""}`,
       buttons: [
         { action: "reject", label: "Reject", default: true, callback: () => finish(false) },
-        { action: "publish", label: creation ? "Create" : "Publish", callback: () => finish(true) }
+        { action: "publish", label: creation ? "Create" : "Publish",
+          callback: (_, button) => finish(options?.select(button?.form?.elements) ?? true) }
       ]
     });
     const timeout = setTimeout(cancel, 90000);

@@ -86,6 +86,90 @@ function documentFor(d, escape) {
   };
 }
 
+// The relay never chooses a Foundry actor or sends a custom Document.
+// These options are local to the reviewing GM. Any change is shown in
+// another review before the single create call.
+function candidate(actor, level) {
+  return actor?.type === "npc" && !actor.isToken && !actor.inCompendium &&
+    actor.visible === true && actor.system?.details?.level?.value === level &&
+    typeof actor.id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(actor.id) &&
+    actor.uuid === "Actor." + actor.id && plain(actor.name) &&
+    actor.testUserPermission?.(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) === true;
+}
+
+function localOptions(d, escape) {
+  if (d.kind === "item") return {
+    content: '<label>Item type <select name="gear"><option value="equipment">Equipment</option>' +
+      '<option value="treasure">Treasure</option></select></label>',
+    select: fields => fields?.gear?.value === "treasure" ? { treasure:true } : true
+  };
+  if (d.kind === "monster") return {
+    content: `<details><summary>Add an action</summary>
+      <label>Action name <input name="ability" maxlength="80"></label>
+      <label>Cost <select name="cost"><option>1</option><option>2</option><option>3</option></select></label>
+      <label>Description <textarea name="description" maxlength="1000"></textarea></label></details>`,
+    select(fields) {
+      const name = fields?.ability?.value.trim(), text = fields?.description?.value.trim();
+      return name || text ? { action:{ name, text, cost:Number(fields?.cost?.value) } } : true;
+    }
+  };
+  const choices = d.creatures.map(c => {
+    const entries = new Map();
+    for (const actor of game.actors) {
+      if (candidate(actor, c.level)) entries.set(actor.id, { actor, name:actor.name });
+      if (entries.size === 256) break;
+    }
+    return entries;
+  });
+  if (choices.some(rows => !rows.size)) return;
+  return {
+    content: `<details><summary>Stage linked encounter</summary>
+      <p>Optional. Select a world NPC for every group, or leave all blank.
+      This creates a private journal only. No tokens or combat are created.</p>
+      ${choices.map((rows,i) => `<label>${escape(d.creatures[i].name)} · Level ${d.creatures[i].level}
+        <select name="npc${i}"><option value="">No link</option>
+        ${Array.from(rows, ([id, row]) => `<option value="${id}">${escape(row.name)} · ${id}</option>`).join("")}
+        </select></label>`).join("")}</details>`,
+    select(fields) {
+      const ids = choices.map((_, i) => fields?.["npc" + i]?.value);
+      return ids.some(Boolean) ? { refs:ids.map((id, i) => ({ id, ...choices[i].get(id) })) } : true;
+    }
+  };
+}
+
+function customise(d, proposal, preview, selection, escape) {
+  const { data } = proposal;
+  if (d.kind === "item" && selection.treasure) {
+    proposal.label = "PF2e treasure";
+    data.type = "treasure";
+    data.system.category = null;
+  } else if (d.kind === "monster" && selection.action) {
+    const { name, text, cost } = selection.action;
+    if (!plain(name) || !text || text.length > 1000 || !plain(text, true) || !integer(cost, 1, 3)) return false;
+    data.items.push({ name, type:"action", system:{
+      actionType:{ value:"action" }, actions:{ value:cost },
+      description:{ value:"<p>" + escape(text).replaceAll("\n", "<br>") + "</p>" }
+    } });
+    preview.text += "\n\nAdditional action · " + name + " · Cost " + cost + "\n" + text;
+  } else if (d.kind === "encounter" && selection.refs) {
+    if (!selection.refs.every(ref => ref.actor)) return false;
+    preview.text += "\n\nWorld NPCs · Journal links only";
+    for (const [i, ref] of selection.refs.entries()) {
+      const group = d.creatures[i];
+      const line = group.count + " × " + group.name;
+      preview.text += "\n" + line + " → " + ref.name + " (" + ref.id + ")";
+      // Only ids selected from current world actors reach this enricher.
+      data.pages[0].text.content += "<p>" + escape(line) + " → @UUID[Actor." + ref.id + "]</p>";
+    }
+  } else return false;
+  return true;
+}
+
+function referencesCurrent(d, selection) {
+  return !selection.refs || selection.refs.every(({ actor, id, name }, i) =>
+    game.actors.get(id) === actor && actor.id === id && actor.name === name && candidate(actor, d.creatures[i].level));
+}
+
 export async function createWizard(request, active, signal, review, escape) {
   const result = status => ({ op: "result", status });
   const { user, world, system } = game;
@@ -93,12 +177,20 @@ export async function createWizard(request, active, signal, review, escape) {
     game.system === system && system?.id === "pf2e";
   if (!current()) return result("conflict");
   if (!exact(request, ["op", "draft"]) || request.op !== "wizard" || !valid(request.draft)) return result("failed");
-  const d = request.draft;
+  const d = structuredClone(request.draft);
   // Build the inert preview and exact source before yielding to the reviewer.
-  const { type, label, data } = documentFor(d, escape);
+  const proposal = documentFor(d, escape);
+  const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d), "", d.description].join("\n") };
-  if (!await review(preview, null, "Game masters only", signal, label)) return result("rejected");
+  const selection = await review(preview, null, "Game masters only", signal, proposal.label, localOptions(d, escape));
+  if (!selection) return result("rejected");
   if (!current()) return result("conflict");
+  if (selection !== true) {
+    if (!customise(d, proposal, preview, selection, escape)) return result("failed");
+    if (!referencesCurrent(d, selection)) return result("conflict");
+    if (!await review(preview, null, "Game masters only", signal, proposal.label)) return result("rejected");
+    if (!current() || !referencesCurrent(d, selection)) return result("conflict");
+  }
   const created = await foundry.documents[type].implementation.create(data);
   if (!created) return result("failed");
   if (!current() || created.name !== preview.name ||

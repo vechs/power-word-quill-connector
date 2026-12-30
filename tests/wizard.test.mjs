@@ -85,3 +85,78 @@ test("rejection, disconnect and stale GM or system cannot create documents", asy
     assert.equal(writes.length, 0);
   }
 });
+
+function customise(dialog, entries) {
+  const elements = Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, {value}]));
+  dialog.options.buttons.find(button => button.action === "publish").callback(null, { form:{ elements } });
+}
+
+test("local treasure and additional actions require a second exact review and one private creation", async () => {
+  for (const draft of [item, monster]) {
+    const { send, controls, writes } = setup();
+    const pending = send(draft);
+    customise(controls[0], draft === item ? { gear:"treasure" } :
+      { ability:"Brine", cost:"2", description:"Mist & wind" });
+    await Promise.resolve();
+    assert.equal(writes.length, 0);
+    assert.match(controls[1].options.content, draft === item ? /PF2e treasure/ : /Brine · Cost 2\nMist &amp; wind/);
+    controls[1].choose("publish");
+    assert.deepEqual(await pending, { op:"result", status:"created" });
+    assert.equal(writes.length, 1);
+    const data = writes[0].data;
+    assert.equal(data.ownership.default, 0);
+    if (draft === item) assert.equal(data.type, "treasure");
+    else assert.deepEqual(data.items[1], { type:"action", name:"Brine", system:{
+      actions:{value:2}, actionType:{value:"action"}, description:{value:"<p>Mist &amp; wind</p>"}
+    } });
+  }
+});
+
+test("invalid local actions cannot lead to a create", async () => {
+  for (const fields of [{ ability:"Bad", cost:"9", description:"Mist" },
+      { ability:"Bad", cost:"1", description:"@UUID[Actor.other]" }, { ability:"Missing" }]) {
+    const { send, controls, writes } = setup();
+    const pending = send(monster);
+    customise(controls[0], fields);
+    assert.equal((await pending).status, "failed");
+    assert.equal(writes.length, 0);
+  }
+});
+
+test("linked encounter staging checks exact private world NPCs on both reviews, without starting combat", async () => {
+  for (const action of ["create", "reject", "swap", "hidden", "level", "partial", "forged", "lost GM"]) {
+    const { game, send, controls, writes } = setup();
+    const npc = (id, level) => ({
+      name:"Guard", type:"npc", id, uuid:"Actor." + id, visible:true,
+      system:{details:{level:{value:level}}}, testUserPermission:() => true
+    });
+    const actors = [npc("one", 3), npc("two", 3), npc("three", 0), npc("wrong", 4)];
+    game.actors = Object.assign(actors, { get:id => actors.find(a => a.id === id) });
+    const pending = send(encounter);
+    assert.match(controls[0].options.content, /Stage linked encounter/);
+    assert.doesNotMatch(controls[0].options.content, /wrong/);
+    customise(controls[0], { npc0:"two", npc1:action === "partial" ? "" : action === "forged" ? "wrong" : "three" });
+    await Promise.resolve();
+    assert.equal(writes.length, 0);
+    if (["partial","forged"].includes(action)) {
+      assert.equal((await pending).status, "failed");
+      continue;
+    }
+    assert.match(controls[1].options.content, /Crab → Guard \(two\)/);
+    if (action === "swap") actors[1] = npc("two",3);
+    if (action === "hidden") actors[1].visible = false;
+    if (action === "level") actors[1].system.details.level.value = 2;
+    if (action === "lost GM") game.users.activeGM = undefined;
+    controls[1].choose(action === "reject" ? "reject" : "publish");
+    const result = await pending;
+    if (action !== "create") {
+      assert.equal(writes.length, 0);
+      if (action !== "lost GM") assert.equal(result.status, action === "reject" ? "rejected" : "conflict");
+    } else {
+      assert.equal(result.status, "created");
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].type, "JournalEntry");
+      assert.match(writes[0].data.pages[0].text.content, /@UUID\[Actor.two\].*@UUID\[Actor.three\]/);
+    }
+  }
+});

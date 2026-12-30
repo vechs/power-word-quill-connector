@@ -52,3 +52,5 @@ Keep both publishers behind the same connector, relay, package, cross-language a
 Keep live compendium pagination opt-in via `X-PWQ-Book-Pages: 1`, sync1 and formatted documents. Count only authorised supported pages, revalidate the pack and page order every read, echo only the requested ordinal and keep snapshots as whole books. Test with `node tests/bench-books.mjs` and the mixed visibility fixtures.
 
 Keep directory continuations live, negotiated, bounded, single-use and scoped to the same reader and pack. Revalidate the visible boundary and each grant. Clear cursors on invalidation and disconnect. Do not infer a complete directory, seed a delta or authorise browser reads from prior pages. Cover world, pack and browser continuation in tests.
+
+Keep PF2e treasure, action and encounter link choices local to the GM review. Require a second exact approval and recheck the same eligible world actors, levels, names and grants before creating one private document. Never infer identities from names, accept user-supplied enrichers or create combatants. Exercise `node --test tests/wizard.test.mjs` before manual disposable world acceptance.
