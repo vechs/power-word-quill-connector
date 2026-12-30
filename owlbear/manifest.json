@@ -1,0 +1,17 @@
+{
+  "name": "PWQ · Character selection",
+  "version": "0.1.0",
+  "manifest_version": 1,
+  "description": "Preview and copy selected character labels to Power Word Quill as GM.",
+  "icon": "/icon.svg",
+  "action": {
+    "title": "PWQ · Character selection",
+    "icon": "/icon.svg",
+    "popover": "/",
+    "height": 420,
+    "width": 360
+  },
+  "permissions": [
+    { "name": "clipboard-write", "reason": "Copy the reviewed character labels only when you click Copy JSON." }
+  ]
+}

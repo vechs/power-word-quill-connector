@@ -1,0 +1,9 @@
+:root { background: #281b25; color: #fff5dc; font: 14px/1.4 system-ui, sans-serif; color-scheme: dark; }
+main { padding: .6rem; }
+h1 { margin: 0; font: bold 1.5rem Georgia, serif; }
+button, textarea { background: #45343c; color: inherit; border: 1px solid #79636b; border-radius: .5rem; padding: .6rem; }
+button { min-height: 42px; font: inherit; cursor: pointer; }
+button:hover { border-color: #ffda72; }
+#copy { background: #ffda72; color: #281b25; font-weight: 650; }
+textarea { display: block; margin: .6rem 0; width: 100%; box-sizing: border-box; }
+a { color: #ffda72; }

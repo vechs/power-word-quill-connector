@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>PWQ · Character selection</title>
+<link rel="stylesheet" href="/panel.css">
+<main>
+  <h1>Character selection</h1>
+  <p id="status" role="status">Open in Owlbear Rodeo as GM.</p>
+  <button type="button" id="preview" hidden>Preview selection</button>
+  <section id="controls" hidden>
+    <textarea id="payload" aria-label="Selection JSON" readonly spellcheck="false" rows="5"></textarea>
+    <button type="button" id="copy">Copy JSON</button>
+    <button type="button" id="clear">Clear</button>
+  </section>
+  <p>Only plain character labels are included. Check for spoilers before copying.</p>
+  <a href="/notices.txt" target="_blank" rel="noopener noreferrer">Licenses</a>
+</main>
+<script type="module" src="/panel.js"></script>
+</html>

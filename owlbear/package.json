@@ -1,0 +1,16 @@
+{
+  "name": "power-word-quill-owlbear",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "npm run build && node --test ../tests/owlbear.test.mjs bundle.test.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@owlbear-rodeo/sdk": "3.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
