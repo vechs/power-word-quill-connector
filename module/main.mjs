@@ -520,8 +520,12 @@ function libraryChange(reader, kind, action, doc, changed) {
     }
   }
   const uuid = kind === "Note" || kind === "Level" ? doc?.parent?.uuid : doc?.uuid;
-  const reorder = kind === "JournalEntryPage" && Object.hasOwn(changed ?? {}, "sort");
-  reader.changed(uuid, action !== "update" || reorder);
+  // A delta has no insertion positions. Rebuild only when the ordering
+  // could change. Ordinary page text edits still use incremental updates.
+  if (kind === "JournalEntryPage" && (action === "create" || Object.hasOwn(changed ?? {}, "sort"))) {
+    return reader.invalidate();
+  }
+  reader.changed(uuid, action !== "update");
 }
 
 // Only attach library listeners while a desktop actually has a library open.
@@ -535,6 +539,10 @@ function observeLibrary(reader) {
       if (kind === "Actor" && action === "update") continue;
       on(action + kind, (doc, changed) => libraryChange(reader, kind, action, doc, changed));
     }
+  }
+  // A category edit can move a whole range of readable pages.
+  for (const action of ["create", "update", "delete"]) {
+    on(action + "JournalEntryCategory", () => reader.invalidate());
   }
   for (const event of ["createCompendium", "updateCompendium", "deleteCompendium"]) {
     on(event, () => { if (reader.incremental) reader.invalidate(); });

@@ -37,19 +37,35 @@ export function fullGM() {
     game.user.active && game.users.activeGM?.id === game.user.id;
 }
 
+// V14 orders categories first, then pages within each category. Unknown
+// categories go last with uncategorised pages. Never transmit category names.
+export function bookOrder(entry) {
+  const ranks = new Map(Array.from(entry.categories ?? [])
+    .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+    .map((category, i) => [category.id, i]));
+  return (a, b) => (ranks.get(a.category) ?? ranks.size) - (ranks.get(b.category) ?? ranks.size)
+    || (a.sort ?? 0) - (b.sort ?? 0);
+}
+
+// Both callers also require live visibility and testUserPermission for the
+// entry and the page. Show Players alone must never grant permanent access.
+export function permanentObserver(doc) {
+  const { OBSERVER, INHERIT } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  const level = doc.getUserLevel?.(game.user);
+  if (doc.documentName !== "JournalEntryPage") return level >= OBSERVER;
+  const own = doc.ownership?.[game.user.id] ?? doc.ownership?.default;
+  if (INHERIT === undefined || own !== INHERIT) return own >= OBSERVER && level >= OBSERVER;
+  const parent = doc.parent;
+  return (level === INHERIT || level >= OBSERVER) && parent?.documentName === "JournalEntry" &&
+    doc.uuid === `${parent.uuid}.JournalEntryPage.${doc.id}` &&
+    parent.getUserLevel?.(game.user) >= OBSERVER;
+}
+
 function permitted(doc, gm) {
   const { OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   if (!doc || !UUID.test(doc.uuid) || doc.inCompendium || doc.isToken ||
       doc.visible === false || !doc.testUserPermission?.(game.user, OBSERVER)) return false;
-  // Do not turn temporary "Show Players" access into a permanent import.
-  if (!gm) {
-    if (!(doc.getUserLevel?.(game.user) >= OBSERVER)) return false;
-    if (doc.documentName === "JournalEntryPage") {
-      const own = doc.ownership?.[game.user.id] ?? doc.ownership?.default;
-      if (own !== CONST.DOCUMENT_OWNERSHIP_LEVELS.INHERIT && !(own >= OBSERVER)) return false;
-    }
-  }
-  return true;
+  return gm || permanentObserver(doc);
 }
 
 function identified(item) {
@@ -425,8 +441,9 @@ function resolveLink(uuid, gm, view) {
     if (!child) {
       // The desktop lists pages, not journal containers.
       let page;
+      const compare = bookOrder(entry);
       for (const candidate of entry.pages) {
-        if ((!page || (candidate.sort ?? 0) < (page.sort ?? 0)) && view(candidate) &&
+        if ((!page || compare(candidate, page) < 0) && view(candidate) &&
             readableName(candidate, gm, "journal")) page = candidate;
       }
       if (page) return { uuid: page.uuid, name };
@@ -620,7 +637,8 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
   const firstPages = new Map();
   for (const entry of selected("JournalEntry", game.journal)) {
     if (!permitted(entry, gm) || !label(entry.name) || enrich.test(entry.name)) continue;
-    for (const page of Array.from(children(entry, entry.pages)).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))) {
+    const pages = children(entry, entry.pages);
+    for (const page of uuid ? pages : Array.from(pages).sort(bookOrder(entry))) {
       const subtype = view(page);
       if (!subtype) continue;
       const record = add(page, "journal", label(entry.name));

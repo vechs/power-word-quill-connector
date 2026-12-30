@@ -705,3 +705,26 @@ test("item reads recheck holders, identification and replacement after revision 
     assert.equal((await pending).code, "denied");
   }
 });
+
+test("v14 journal categories order authorised pages and inherit only permanent access", async () => {
+  const { journal, page, run } = fixture();
+  journal.categories = [{id:"end", sort:20}, {id:"start", sort:10}];
+  const add = (name, category, sort, options = {}) => {
+    const child = documentOf(journal.uuid + ".JournalEntryPage." + name, name, 2,
+      {parent:journal, type:"text", text:{content:"Letter"}, category, sort, ...options});
+    journal.pages.push(child);
+    return child;
+  };
+  add("Second", "end", 1);
+  const inherited = {ownership:{default:-1}, getUserLevel:() => -1};
+  const first = add("First", "start", 20, inherited);
+  add("Denied", "start", 10, {...inherited, ownership:{default:-1,reader:0}});
+  add("Temporary", "start", 5, {...inherited, getUserLevel:() => 0});
+  add("Hidden", "start", 0, {...inherited, testUserPermission:() => false});
+  const list = async () => (await run({op:"list"})).docs.filter(d => d.kind === "journal").map(d => d.name);
+  assert.deepEqual(await list(), ["First", "Second", page.name]);
+  assert.equal((await run({op:"read",uuid:first.uuid})).doc.name, "First");
+  journal.getUserLevel = () => 0;
+  assert.deepEqual(await list(), []);
+  assert.equal((await run({op:"read",uuid:first.uuid})).code, "denied");
+});

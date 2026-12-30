@@ -322,3 +322,21 @@ test("page order and sight changes recheck entry-only map notes", async t => {
   const delta = await run(sync(restored.seq));
   assert.deepEqual(delta.upsert.map(row => row.links), [[]]);
 });
+
+test("v14 book reordering invalidates even without scene pins", async t => {
+  const { journal, scene, hooks, page, run, sent } = await reader(t);
+  scene.notes = [];
+  await run(list);
+  for (const [event, doc, changes] of [
+    ["updateJournalEntryPage", page, {sort: 2}],
+    ["createJournalEntryPage", page, {}],
+    ["updateJournalEntryPage", page, {category: "c"}],
+    ["createJournalEntryCategory", {parent:journal}, {}],
+    ["updateJournalEntryCategory", {parent:journal}, {sort: 3}],
+    ["deleteJournalEntryCategory", {parent:journal}, {}],
+  ]) {
+    hooks[event](doc, changes);
+    assert.deepEqual(sent.pop(), full, event);
+    await run(list);
+  }
+});

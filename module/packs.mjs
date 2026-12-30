@@ -1,6 +1,6 @@
 // Compendiums are independent of the world directory. Foundry owns the
 // lightweight indexes. Never fetch a document to enumerate a pack or link.
-import { actorDetails, digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
+import { actorDetails, bookOrder, permanentObserver, digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
 
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -145,7 +145,9 @@ function stillMatches(pack, info, gm, projection) {
 
 function childOf(child, parent, type, gm) {
   return child?.parent === parent && child.documentName === type && typeof child.id === "string" && ID.test(child.id) &&
-    child.uuid === `${parent.uuid}.${type}.${child.id}` && granted(child, gm);
+    child.uuid === `${parent.uuid}.${type}.${child.id}` && child.visible === true &&
+    child.testUserPermission?.(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) === true &&
+    (gm || permanentObserver(child));
 }
 
 function inventory(doc, gm) {
@@ -160,13 +162,10 @@ function inventory(doc, gm) {
 }
 
 function journal(doc, gm, rich, view, resolve, layout) {
-  const { INHERIT, OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   const parts = [], blocks = [], pages = [];
   let size = 0, runs = 0;
-  for (const page of Array.from(doc.pages).sort((a, b) => a.sort - b.sort)) {
+  for (const page of Array.from(doc.pages).sort(bookOrder(doc))) {
     if (!childOf(page, doc, "JournalEntryPage", gm)) continue;
-    const permission = page.ownership?.[game.user.id] ?? page.ownership?.default;
-    if (!gm && permission !== INHERIT && !(permission >= OBSERVER)) continue;
     const name = title(page.name), content = page.text?.content;
     if (!name || !view(page) || typeof content !== "string") continue;
     size += name.length + content.length;

@@ -447,3 +447,15 @@ test("negotiated pack page indexes count only permitted headings in book order",
   const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, { layout: true });
   assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["Page 1", "Page 3"]);
 });
+
+test("v14 pack journals order inherited text pages and omit hidden siblings", async () => {
+  const { add } = setup();
+  const book = add("JournalEntry", "atlas.books", "Atlas").addDoc("volume", "Volume");
+  book.categories = [{id:"first",sort:1}];
+  book.pages = ["Last", "Hidden", "First"].map((name,i) => documentOf(
+    book.uuid + ".JournalEntryPage.p" + i, name, 2, {parent:book, sort:i, type:"text",
+      category:i ? "first" : null, ownership:{default:i === 1 ? 0 : -1},
+      getUserLevel:() => -1, text:{content:"Body"}}));
+  const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, { layout: true });
+  assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["First", "Last"]);
+});
