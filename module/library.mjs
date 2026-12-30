@@ -570,13 +570,34 @@ function itemBody(item, resolve) {
     if (numeric(hardness) && hardness > 0) detail("Hardness", hardness);
     if (numeric(hp?.value) && numeric(hp.max) && hp.max > 0) detail("Hit points", hp.value + " / " + hp.max);
     if (Number.isInteger(actions?.value) && [1, 2, 3].includes(actions.value)) detail("Actions", actions.value);
+    const bounded = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
     if (item.type === "weapon") {
+      const damage = system.damage;
+      // Project a bounded display string from the numeric dice and a closed
+      // die enum. Never export a source formula, note or persistent rider.
+      if (bounded(damage?.dice, 1, 100) && ["d4", "d6", "d8", "d10", "d12"].includes(damage.die)) {
+        const mod = bounded(damage.modifier, -100, 100) ? damage.modifier : 0;
+        detail("Weapon dice", damage.dice + damage.die + (mod ? (mod < 0 ? " − " : " + ") + Math.abs(mod) : ""));
+      }
       if (numeric(system.range) && system.range > 0) detail("Range increment", system.range + " ft");
       if (numeric(system.reload?.value)) detail("Reload", system.reload.value);
     }
-    if (item.type === "armor" && numeric(system.acBonus)) detail("AC bonus", system.acBonus);
+    if (item.type === "armor" || item.type === "shield") {
+      if (bounded(system.acBonus, 0, 100)) detail("AC bonus", system.acBonus);
+      if (bounded(system.speedPenalty, -200, -1)) detail("Speed penalty", system.speedPenalty + " ft");
+    }
+    if (item.type === "armor") {
+      if (bounded(system.dexCap, 0, 100)) detail("Dexterity cap", system.dexCap);
+      if (bounded(system.strength, -10, 100)) detail("Strength", String(system.strength));
+      if (bounded(system.checkPenalty, -100, -1)) detail("Check penalty", String(system.checkPenalty));
+    }
+    if (["armor","weapon"].includes(item.type) && bounded(system.runes?.potency, 1, 4))
+      detail("Potency", system.runes.potency);
+    if (item.type === "weapon" && bounded(system.runes?.striking, 1, 4)) detail("Striking", system.runes.striking);
+    if (item.type === "armor" && bounded(system.runes?.resilient, 1, 4)) detail("Resilient", system.runes.resilient);
+    if (item.type === "shield" && bounded(system.runes?.reinforcing, 1, 6)) detail("Reinforcing", system.runes.reinforcing);
   }
-  if (details.length) body.details = details;
+  if (details.length) body.details = details.slice(0, 24);
   return body;
 }
 
@@ -601,7 +622,8 @@ export function actorDetails(actor) {
   add("Hit points", a.hp ?? s.hp, a.hp?.max ?? s.hp?.max);
   add("Temporary HP", a.hp?.temp);
   add("Armour class", a.ac ?? s.ac);
-  add("Speed", a.speed ?? a.movement?.walk);
+  const speeds = game.system?.id === "pf2e" ? s.movement?.speeds : undefined;
+  add("Speed", speeds?.land ?? a.speed ?? a.movement?.walk);
   add("Initiative", a.initiative ?? a.init);
   add("Perception", s.perception ?? a.perception);
   for (const key of ["str", "dex", "con", "int", "wis", "cha"]) {
@@ -627,9 +649,34 @@ export function actorDetails(actor) {
     if (Number.isFinite(focus?.max) && focus.max > 0) add("Focus", focus, focus.max);
     const hero = s.resources?.heroPoints;
     if (Number.isFinite(hero?.max) && hero.max > 0) add("Hero points", hero, hero.max);
-    for (const key of ["athletics", "acrobatics", "stealth", "survival", "medicine", "diplomacy"]) {
+    const metrics = [];
+    const stat = (name, value, min = 0) => {
+      if (Number.isInteger(value) && value >= min && value <= 10000) metrics.push([name, value]);
+    };
+    for (const key of ["fly","climb","swim","burrow"])
+      stat(key[0].toUpperCase() + key.slice(1), speeds?.[key]?.value, 1);
+    stat("Reach", a.reach?.base);
+    stat("Hardness", a.hardness?.value, 1);
+    if (a.shield?.hp?.max > 0) {
+      stat("Shield HP", a.shield.hp.value);
+      stat("Shield hardness", a.shield.hardness);
+    }
+    for (const key of ["dying","wounded","doomed"])
+      stat(key[0].toUpperCase() + key.slice(1), a[key]?.value, 1);
+    for (const key of ["athletics", "acrobatics", "stealth", "survival", "medicine", "diplomacy",
+      "arcana", "crafting", "deception", "intimidation", "nature", "occultism", "performance", "religion", "society", "thievery"]) {
       const skill = s.skills?.[key];
-      if (skill?.visible !== false && Number.isFinite(skill?.mod)) add(key[0].toUpperCase() + key.slice(1), skill.mod);
+      if (skill?.visible !== false && !skill?.lore) stat(key[0].toUpperCase() + key.slice(1), skill?.mod, -100);
+    }
+    // Dense character sheets must fit the 24-row wire budget. Retain the
+    // original one-stat rows on smaller sheets and group up to six otherwise.
+    if (metrics.length + details.length <= 24) {
+      for (const [key, value] of metrics) add(key, value);
+    } else {
+      for (let i = 0; i < metrics.length; i += 6) {
+        const value = metrics.slice(i, i + 6).map(([key, n]) => key + " " + n).join(" · ");
+        details.push({label:"Statistics " + (1 + i / 6), value});
+      }
     }
   }
   return details.slice(0, 24);

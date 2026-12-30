@@ -881,3 +881,43 @@ test("only a negotiated live GM image read can generate a bounded same-world PNG
   assert.equal(released,2);
   assert.equal(count,3);
 });
+
+test("v14 PF2e movement, defensive equipment, weapon dice and skills stay bounded and permission scoped", async () => {
+  const { game, run } = fixture();
+  const item = game.items[0], actor = game.actors[0];
+  const inspect = async doc => (await run({op:"read", uuid:doc.uuid}, 1, {layout:1})).doc;
+  const metrics = async doc => Object.fromEntries((await inspect(doc)).details.map(d => [d.label, d.value]));
+  game.system = {id:"pf2e"};
+  actor.system = {
+    movement:{speeds:{land:{value:30,source:"Private"},fly:{value:20},swim:{value:"Private"}}},
+    attributes:{reach:{base:10},wounded:{value:1},shield:{name:"Private",hardness:3,hp:{value:7,max:8}}},
+    skills:{arcana:{mod:-2},religion:{mod:8,visible:false},society:{mod:8,lore:true}}
+  };
+  assert.equal((await inspect(actor)).details, undefined);
+  actor.getUserLevel = () => 3;
+  actor.testUserPermission = () => true;
+  assert.deepEqual(await metrics(actor), {Speed:"30", Fly:"20", Reach:"10", Wounded:"1", "Shield HP":"7",
+    "Shield hardness":"3", Arcana:"-2"});
+  actor.system.abilities = Object.fromEntries(["str","dex","con","int","wis","cha"].map(k => [k,{mod:2}]));
+  actor.system.skills = Object.fromEntries(["athletics", "acrobatics", "stealth", "survival", "medicine",
+    "diplomacy","arcana","crafting","deception","intimidation","nature","occultism","performance",
+    "religion","society","thievery"].map(k => [k,{mod:3}]));
+  const dense = (await inspect(actor)).details;
+  assert.ok(dense.length <= 24);
+  assert.match(JSON.stringify(dense), /Thievery 3/);
+  assert.doesNotMatch(JSON.stringify(dense), /Private/);
+  item.type = "weapon";
+  item.system = {damage:{dice:2,die:"d8",modifier:-1,persistent:"Private"},runes:{potency:2,striking:1,property:["Private"]}};
+  assert.deepEqual(await metrics(item), {Type:"weapon","Weapon dice":"2d8 − 1",Potency:"2",Striking:"1"});
+  item.system.damage.die = "[[1d6]]";
+  assert.equal((await metrics(item))["Weapon dice"], undefined);
+  item.type = "armor";
+  item.system = {acBonus:4,dexCap:1,strength:3,checkPenalty:-2,speedPenalty:-5,runes:{resilient:2}};
+  assert.deepEqual(await metrics(item), {Type:"armor","AC bonus":"4","Dexterity cap":"1",Strength:"3",
+    "Check penalty":"-2","Speed penalty":"-5 ft",Resilient:"2"});
+  item.type = "shield";
+  item.system = {acBonus:1,runes:{reinforcing:2}};
+  assert.deepEqual(await metrics(item), {Type:"shield","AC bonus":"1",Reinforcing:"2"});
+  item.system.identification = {status:"unidentified"};
+  assert.equal(await inspect(item), undefined);
+});
