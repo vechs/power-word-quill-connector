@@ -921,3 +921,37 @@ test("v14 PF2e movement, defensive equipment, weapon dice and skills stay bounde
   item.system.identification = {status:"unidentified"};
   assert.equal(await inspect(item), undefined);
 });
+
+test("Monk’s shop and encounter project only inert, explicitly visible GM descriptions", async () => {
+  for (const kind of ["shop","encounter"]) {
+    for (const user of [gm,undefined]) {
+      const { game, run, page } = fixture(user);
+      const prefs = monk(game);
+      page.type = MEJ + "." + kind;
+      page.flags = {[MEJ]:{type:kind, monsters:["Private NPC"], items:["Secret treasure"], dcs:[15], notes:"Private"}};
+      const read = () => run({op:"read",uuid:page.uuid});
+      assert.equal((await read()).code,"denied");
+      const defaults = {[kind]:{tabs:{description:{shown:true}}}};
+      game.settings.settings = new Map([[MEJ+".sheet-settings",{default:defaults}]]);
+      if (!user) {
+        assert.equal((await read()).code,"denied");
+        continue;
+      }
+      const {doc} = await read();
+      assert.equal(doc.subtype,"journalentry");
+      assert.equal(doc.text,"Public text");
+      assert.equal(doc.secret,"");
+      assert.equal(doc.managed,false);
+      assert.doesNotMatch(JSON.stringify(doc), /Private|Secret|monsters|items|notes|dcs/);
+      assert.equal((await run({op:"read",uuid:page.uuid},1,{sync:1,snapshot:1})).code, "denied");
+      prefs["sheet-settings"][kind]={tabs:{description:{shown:false}}};
+      assert.equal((await read()).code,"denied");
+      delete prefs["sheet-settings"][kind];
+      page.flags[MEJ]["sheet-settings"] = {tabs:{description:{shown:false}}};
+      assert.equal((await read()).code,"denied");
+      delete page.flags[MEJ]["sheet-settings"];
+      page.flags[MEJ].type = "loot";
+      assert.equal((await read()).code,"denied");
+    }
+  }
+});

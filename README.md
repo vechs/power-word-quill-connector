@@ -243,6 +243,8 @@ Live desktop reads can negotiate `X-PWQ-Documents: 1` for journal page navigatio
 
 Players only see [visible map notes](https://foundryvtt.com/api/v14/classes/foundry.canvas.placeables.Note.html#isvisible) pinned to readable journal pages on the currently rendered scene. A note attached to a whole book opens its first readable text page in page order. A note targeting an inaccessible page stays hidden even when another page is readable. Game systems and third-party modules can implement additional visibility rules. Verify your system with a player account before enabling library access.
 
+PF2e character details include prepared movement speeds, reach, shield statistics, tracked condition values and visible standard skills on a live owner or active GM read. On identified weapons, armour and shields the reader can show the base dice, defensive values, penalties and numeric rune tiers. Item rules and formulas stay in Foundry.
+
 ### Optional Monk’s Enhanced Journal
 
 The connector detects [Monk’s Enhanced Journal](https://github.com/ironmonk108/monks-enhanced-journal) when active alongside standard journals. The read-only integration targets **14.02**. For enhanced descriptions on a player desktop, enable Monk’s `allow-player` setting as well as granting persistent Observer access to the entry and page.
@@ -250,7 +252,8 @@ The connector detects [Monk’s Enhanced Journal](https://github.com/ironmonk108
 | Sheet | Available in the library |
 | --- | --- |
 | Text and image journal, person, place, point of interest, organization, event, quest | Title and visible formatted description |
-| Encounter, shop, loot, list, picture, slideshow, unknown or conflicting types | Excluded |
+| Encounter, shop | Live active GM only. The visible description is shown as an enhanced journal when the sheet declares an enabled description tab. No stock, adversaries, loot, checks or snapshots. |
+| Loot, list, picture, slideshow, unknown or conflicting types | Excluded |
 
 Hidden description tabs stay hidden. The connector omits secret sections on enhanced pages even for the GM. It never imports per-user notes, objectives, rewards, relationships, alternate content, attributes or flags. Native handouts remain available in the same world. Converting a managed journal or one of its pages to an enhanced sheet prevents further writes to that journal.
 
@@ -328,7 +331,11 @@ Review each proposal in Foundry. **Reject** is the default and the dialog expire
 
 PF2e proposals can carry a treasure designation or up to three plain-text creature actions. Each action has a name, a one-to-three action cost and a description of up to 500 characters. Read the whole proposal before approval. Update the relay and module together to accept these optional fields. Ordinary equipment and monsters without extra actions retain the original format.
 
-Experimental local options in the Foundry review support **Treasure**, **Add an action** for a one-, two- or three-action NPC ability and **Stage linked encounter**. The last option appears when every group has an eligible world NPC at the proposed level. Select by exact actor ID from up to 256 matching NPCs per group. Leave every group blank for a plain roster. A second approval shows the exact local additions. The relay receives only the final status. Both reviews must finish within the relay deadline. Changes to the selected actors, active GM or world cancel the proposal. The linked journal is for private preparation. It never starts combat or places tokens. Verify PF2e data preparation in a disposable v14 world before relying on these options.
+Experimental local options in the Foundry review support **Treasure**, **Add an action** for a one-, two- or three-action NPC ability and **Stage linked encounter**. The last option appears when every group has an eligible world NPC at the proposed level. Select by exact actor ID from up to 256 matching NPCs per group. Leave every group blank for a plain roster. A second approval shows the exact local additions. The relay receives only the final status. Both reviews must finish within the relay deadline. Changes to the selected actors, active GM or world cancel the proposal. The linked journal is for private preparation. It never starts combat.
+
+To stage the reviewed NPCs on a map, first view a square-grid scene and level as the active full GM. For up to 24 creatures, select **Preview hidden tokens after saving** and enter the starting column and row, counting from 1 at the top left. Confirm the linked journal as usual. This finishes the PWQ request. A separate Foundry-only preview lists the scene, level, NPC identifiers, positions and token sizes. Check walls and terrain yourself. Occupied or off-map squares cancel placement. **Keep journal only** is the default. **Place hidden tokens** issues one batch of hidden, unlinked tokens. No initiative or combatants are created. An interrupted or partial batch may leave tokens on the map. Inspect Foundry before placing more. The connector never retries or removes them automatically.
+
+The module uses [Actor.getTokenDocument](https://foundryvtt.com/api/v14/classes/foundry.documents.Actor.html#gettokendocument) to prepare placements and [Scene.createEmbeddedDocuments](https://foundryvtt.com/api/v14/classes/foundry.documents.Scene.html#createembeddeddocuments) only after a separate approval. Verify PF2e data preparation in a disposable v14 world before relying on these options.
 
 
 ## Protocol

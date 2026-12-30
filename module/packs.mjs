@@ -277,7 +277,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   if (!checked || version(checked, modifiedTime(fresh)) !== input || (Number.isFinite(fresh._stats?.modifiedTime) &&
       fresh._stats.modifiedTime !== doc._stats?.modifiedTime)) return denied();
   row.revision = revision;
-  const view = journalView(gm);
+  const view = journalView(gm, !snapshot);
   const resolve = snapshot ? null :
     uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
   let body;

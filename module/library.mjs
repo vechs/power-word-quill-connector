@@ -291,6 +291,10 @@ function enhanced(doc) {
     /monks-?enhanced-?journal/i.test(doc?.flags?.core?.sheetClass ?? "");
 }
 
+// An enhanced shop or encounter can contain a separate description tab.
+// Project that one field to an active full GM only, never its module flags.
+const GM_DESCRIPTIONS = new Set(["shop", "encounter"]);
+
 const MEDIA = new Map([["image", "Image"], ["video", "Video"], ["pdf", "PDF"]]);
 
 // Adventure Book uses a native page type on its parent as a creation hint.
@@ -314,7 +318,7 @@ export function readPage(page, gm, rich, resolve) {
   return { text, secret: "", ...(rich ? { blocks: [{ kind: "paragraph", runs: [{ text }] }] } : {}) };
 }
 
-function journalView(gm) {
+function journalView(gm, live = true) {
   const enabled = game.modules?.get(MEJ)?.active === true;
   let settings, defaults;
   try {
@@ -340,7 +344,8 @@ function journalView(gm) {
       if (typeof raw !== "string") return;
       const type = raw.startsWith(MEJ + ".") ? raw.slice(MEJ.length + 1) : raw;
       const normalized = ["base", "oldentry"].includes(type) ? "journalentry" : type;
-      if (!DESCRIPTIONS.has(normalized) || (subtype && subtype !== normalized)) return;
+      if ((!DESCRIPTIONS.has(normalized) && !GM_DESCRIPTIONS.has(normalized)) ||
+          (subtype && subtype !== normalized)) return;
       subtype = normalized;
     }
     if (!subtype) return;
@@ -350,6 +355,13 @@ function journalView(gm) {
     const layers = [flags?.["sheet-settings"], parent?.["sheet-settings"],
       ...keys.flatMap(key => [defaults?.[key], settings[key]])];
     if (layers.some(layer => layer?.tabs?.description?.shown === false)) return;
+    if (GM_DESCRIPTIONS.has(subtype)) {
+      // Require the actual sheet definition, including a positive default.
+      // Keep the standard enhanced-text wire format on older readers.
+      if (!live || !gm || !fullGM() || defaults?.[subtype]?.tabs?.description?.shown !== true ||
+          layers.some(layer => layer?.tabs?.description && layer.tabs.description.shown !== true)) return;
+      return "journalentry";
+    }
     return subtype;
   };
 }
@@ -794,7 +806,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const child = find(collection, uuid.split(".")[3]);
     if (child?.uuid === uuid) yield child;
   }
-  let view = journalView(gm);
+  let view = journalView(gm, !snapshot);
   const targets = new Map();
   // Reuse a checked link or pin target only within this synchronous projection.
   const resolve = id => {
