@@ -1,0 +1,9 @@
+{
+  "id": "pwq-acceptance",
+  "title": "PWQ disposable acceptance fixture",
+  "description": "Local test data for an empty pwq-v14-fixture world only. Never include this in an installer.",
+  "version": "1.0.0",
+  "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
+  "relationships": { "requires": [{ "id": "power-word-quill-connector", "type": "module" }] },
+  "esmodules": ["main.mjs"]
+}
