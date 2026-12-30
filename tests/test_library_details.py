@@ -20,6 +20,25 @@ def accepts(doc, gm=False, layout=True, snapshot=False):
 
 
 class TestDetails(unittest.IsolatedAsyncioTestCase):
+    def test_cursor_must_be_negotiated_and_bound_to_a_live_directory(self):
+        cursor = "b" * 64
+        request = {"op": "pack", "pack": "atlas.books", "cursor": cursor}
+        reply = {**request, "revision": "a" * 64, "docs": [], "truncated": True,
+                 "unchanged": False, "next": "c" * 64}
+        self.assertTrue(valid_request(request, sync=True, directory=True))
+        self.assertFalse(valid_request(request, sync=True))
+        for changes in (dict(op="read"), dict(cursor=True), dict(cursor=cursor + "0"), dict(revision="a" * 64)):
+            self.assertFalse(valid_request(dict(request, **changes), sync=True, directory=True))
+
+        def valid(data, **options):
+            return valid_response(data, dict(request, **options), "world", "user", False, True)
+
+        self.assertTrue(valid(reply, directoryCursor=True))
+        self.assertFalse(valid(reply))
+        self.assertFalse(valid(reply, directoryCursor=True, snapshot=True))
+        for changes in (dict(next=None), dict(next=cursor), dict(cursor="d" * 64), dict(truncated=False)):
+            self.assertFalse(valid(dict(reply, **changes), directoryCursor=True))
+
     def test_compendium_pages_are_live_negotiated_and_bound_to_the_request(self):
         request = {"op": "read", "uuid": "Compendium.atlas.books.JournalEntry.volume", "page": 2}
         self.assertTrue(valid_request(request, sync=True, book_pages=True))

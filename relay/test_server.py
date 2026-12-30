@@ -381,6 +381,37 @@ class Session(RelayFixture):
                              {"damage": "10d6+101"}, {"hp": True}, {"party_level": 4}, {"creatures": []}]:
                 self.assertFalse(valid_wizard({**request, "draft": {**draft, **override}}))
 
+    async def test_browser_live_directory_cursor_scopes_reads_to_the_current_page(self):
+        await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        await publisher.send_json({"library": 2, "enable": True})
+        auth = {"world": "game", "token": ONE, "cursor": 1}
+        async with self.client.ws_connect("/v2/browser-library", origin=PORTAL) as viewer:
+            await viewer.send_json(auth)
+            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2})
+            token = "e" * 64
+            for i in range(2):
+                request = {"op": "list"}
+                if i:
+                    request["cursor"] = token
+                await viewer.send_json(request)
+                packet = await publisher.receive_json(timeout=2)
+                self.assertEqual(packet["directoryCursor"], 1)
+                self.assertEqual(packet["request"], request)
+                row = {"uuid": f"Actor.a{i}", "kind": "actor", "name": "A", "parent": ""}
+                doc = {**row, "managed": False, "access": "observer", "revision": "d"*64, "links": [], "audience": []}
+                page = {**request, "truncated": i == 0}
+                if not i:
+                    page["next"] = token
+                directory = {**page, "world": "game", "user": "a", "name": "Coast", "gm": False,
+                             "players": [], "docs": [doc]}
+                await publisher.send_json({"library": 2, "session": packet["session"],
+                                           "chunk": json.dumps(directory), "last": True})
+                self.assertEqual(await viewer.receive_json(timeout=2), {**page, "docs": [row]})
+            await viewer.send_json({"op": "read", "uuid": "Actor.a0"})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"op": "error", "code": "denied"})
+
     async def test_browser_library_is_player_only_directory_bound_and_read_only(self):
         route = "/v2/browser-library"
         for origin in [None, ORIGIN, "null", PORTAL + ".other.org"]:

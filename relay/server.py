@@ -353,9 +353,15 @@ def valid_wizard(request):
                 integer(c["count"], 1, 20) for c in d["creatures"]))
 
 
-def valid_request(data, sync=False, levels=False, book_pages=False):
+def valid_request(data, sync=False, levels=False, book_pages=False, directory=False):
     if type(data) is not dict:
         return False
+    if directory and "cursor" in data:
+        if type(data["cursor"]) is not str or not HEX.fullmatch(data["cursor"]):
+            return False
+        return ((set(data) == {"op", "cursor"} and data["op"] == "list") or
+                (sync and set(data) == {"op", "pack", "cursor"} and data["op"] == "pack" and
+                 type(data["pack"]) is str and PACK_ID.fullmatch(data["pack"])))
     if data == {"op": "list"}:
         return True
     if sync and data.get("op") == "sync":
@@ -603,6 +609,16 @@ def valid_response(data, request, world, user, gm, sync=False):
                 ("page" not in data["doc"] or data["doc"]["page"] == request.get("page", 1)) and
                 ("level" not in request or data["doc"].get("level") == request["level"]) and
                 data["doc"]["uuid"] == request["uuid"])
+    if "cursor" in request or "cursor" in data or "next" in data:
+        if (not request.get("directoryCursor") or request.get("snapshot") or
+                data.get("op") not in ("list", "pack") or
+                ("cursor" in request) != ("cursor" in data) or
+                ("cursor" in request and (type(data["cursor"]) is not str or not HEX.fullmatch(data["cursor"]) or
+                                          data["cursor"] != request["cursor"])) or
+                ("next" in data and (type(data["next"]) is not str or not HEX.fullmatch(data["next"]) or
+                                     data["next"] == data.get("cursor") or data.get("truncated") is not True))):
+            return False
+        data = {k: v for k, v in data.items() if k not in ("next", "cursor")}
     if request["op"] == "pack":
         return sync and valid_pack(data, request)
     if request["op"] == "sync" and data.get("op") == "delta":
@@ -678,7 +694,8 @@ class Library:
             docs = [{k: d[k] for k in ("uuid", "name", "parent", "kind")}
                     for d in data["docs"] if d["kind"] in ("actor", "journal", "item")]
             self.listed = {d["uuid"]: d["revision"] for d in data["docs"] if d["kind"] in ("actor", "journal", "item")}
-            return {"op": "list", "docs": docs, "truncated": data["truncated"]}
+            return {"op": "list", "docs": docs, "truncated": data["truncated"],
+                    **{k: data[k] for k in ("cursor", "next") if k in data}}
         if data["op"] == "read":
             doc = data["doc"]
             if self.listed.get(doc["uuid"]) == doc["revision"]:
@@ -768,7 +785,7 @@ class Library:
         if data["op"] == "list" and not self.invalidated:
             store.abandon_delta(self.grant)
             self.clear_plan()
-            self.seq = data.get("seq")
+            self.seq = None if "next" in data or "cursor" in data else data.get("seq")
             self.revisions = {row["uuid"]: row["revision"] for row in data["docs"]}
             self.packs = {p["id"]: p["kind"] for p in data.get("packs", ())}
             store.reconcile(self.grant, self.revisions, packs=self.packs)
@@ -899,7 +916,7 @@ class Library:
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
-                    book_pages=False):
+                    book_pages=False, directory=False):
         self.wizard = wizard
         self.browser = browser
         self.sync, self.current = sync, current
@@ -925,7 +942,7 @@ class Library:
                 elif browser:
                     if not current():
                         break
-                    if (not valid_request(request) or request["op"] not in ("list", "read") or
+                    if (not valid_request(request, directory=directory) or request["op"] not in ("list", "read") or
                             request["op"] == "read" and request["uuid"] not in self.listed):
                         await self.forward({"op": "error", "code": "denied"})
                         continue
@@ -940,7 +957,8 @@ class Library:
                         continue
                 allow_levels = self.gm and layout and levels and not snapshot
                 allow_pages = book_pages and self.sync and layout and not snapshot and not browser and not wizard
-                if not wizard and not valid_request(request, self.sync, allow_levels, allow_pages):
+                allow_cursor = directory and (self.sync or browser) and not snapshot and not wizard
+                if not wizard and not valid_request(request, self.sync, allow_levels, allow_pages, allow_cursor):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
@@ -956,6 +974,11 @@ class Library:
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
                 envelope = {"library": 2, "session": self.session, "request": request}
+                if allow_cursor and request["op"] in ("list", "sync", "pack"):
+                    self.pending["directoryCursor"] = True
+                    envelope["directoryCursor"] = 1
+                    if "cursor" in request:
+                        self.pending["cursor"] = request["cursor"]
                 if wizard:
                     envelope["wizard"] = 1
                 if snapshot:
@@ -1436,7 +1459,8 @@ class Relay:
                 await bridge.serve(ws, sync, current,
                                    request.headers.getall("X-PWQ-Documents", []) == ["1"],
                                    request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"],
-                                   book_pages=request.headers.getall("X-PWQ-Book-Pages", []) == ["1"])
+                                   book_pages=request.headers.getall("X-PWQ-Book-Pages", []) == ["1"],
+                                   directory=request.headers.getall("X-PWQ-Directory-Cursor", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:
@@ -1465,6 +1489,10 @@ class Relay:
                 auth = json.loads(frame)
             finally:
                 self.pending -= 1
+            directory = (request.path == "/v2/browser-library" and type(auth) is dict and
+                         type(auth.get("cursor")) is int and auth.get("cursor") == 1)
+            if directory:
+                del auth["cursor"]
             if (type(auth) is not dict or set(auth) != {"world", "token"}
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):
@@ -1481,7 +1509,7 @@ class Relay:
                     except web.HTTPException:
                         return False
 
-                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard)
+                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard, directory=directory)
                 return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:

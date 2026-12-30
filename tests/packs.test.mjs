@@ -514,3 +514,34 @@ test("negotiated large books parse one current authorised page at a time without
   assert.equal(snapshot.page, undefined);
   assert.ok(snapshot.text.includes("Page 0") && snapshot.text.includes("Page 2"));
 });
+
+test("pack cursors are scoped, single-use and reject a revoked boundary or closing the reader", async () => {
+  const { add, library, socket } = setup();
+  const { pack, list } = add();
+  for (let i = 0; i < 10002; i++) pack.index.set(String(i), { _id: String(i), name: "Map " + i });
+  const fetch = async request => {
+    const messages = [];
+    socket.send = msg => messages.push(JSON.parse(msg).chunk);
+    await library.handle({ session:"live", request, sync:1, directoryCursor:1 });
+    return JSON.parse(messages.join(""));
+  };
+  const first = await fetch(list);
+  assert.equal(first.docs.length, 10000);
+  assert.match(first.next, /^[0-9a-f]{64}$/);
+  assert.equal(first.truncated, true);
+  const req = {...list, cursor:first.next };
+  assert.deepEqual(await fetch({...req, pack:"other.gear"}), denied);
+  const last = await fetch(req);
+  assert.equal(last.cursor, first.next);
+  assert.equal(last.truncated, false);
+  assert.equal(last.next, undefined);
+  assert.deepEqual(last.docs.map(row => row.name), ["Map 10000", "Map 10001"]);
+  assert.deepEqual(await fetch(req), denied);
+  const check = await fetch({...list, revision:first.revision});
+  assert.equal(check.unchanged, true);
+  assert.notEqual(check.next, first.next);
+  pack.index.get("9999").ownership = { default: 0 };
+  assert.deepEqual(await fetch({...req, cursor:check.next}), denied);
+  library.close();
+  assert.deepEqual(await fetch({...req, cursor:check.next}), denied);
+});

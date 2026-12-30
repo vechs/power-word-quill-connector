@@ -96,7 +96,8 @@ function version(row, time) {
   return JSON.stringify([row.uuid, row.name, row.parent, row.access, time]);
 }
 
-function project(pack, info, gm) {
+function project(pack, info, gm, after) {
+  let skipping = !!after;
   const docs = [], versions = [], times = [];
   const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
   let bytes = 0, fixedBytes, truncated = false;
@@ -104,6 +105,10 @@ function project(pack, info, gm) {
     if (entry?._id !== key) continue;
     const row = entryRow(pack, info, entry, gm, ownsPack);
     if (!row) continue;
+    if (skipping) {
+      skipping = row.uuid !== after;
+      continue;
+    }
     // Only three fields vary within a pack. UUIDs and access levels are
     // restricted ASCII. Include the 64-byte revision and a separator, and
     // use the actual escaped UTF-8 size for all other kinds of title.
@@ -121,14 +126,16 @@ function project(pack, info, gm) {
     versions.push(version(row, time));
   }
   const input = JSON.stringify([game.world.id, game.user.id, gm, info, versions, truncated]);
-  return { input, versions, times, docs, truncated };
+  return { input, versions, times, docs, truncated, after };
 }
 
 // An async digest can cross a grant, identity, ordering or identification
 // change. Compare the exact version inputs in order without encoding a second
 // copy of the full directory. Truncated packs need their byte boundary checked.
 function stillMatches(pack, info, gm, projection) {
-  if (projection.truncated) return project(pack, info, gm).input === projection.input;
+  if (projection.truncated || projection.after) {
+    return project(pack, info, gm, projection.after).input === projection.input;
+  }
   const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
   let i = 0;
   for (const [key, entry] of pack.index.entries()) {
@@ -208,7 +215,7 @@ function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
 }
 
 export async function inspectPack(gm, request, opened, rich = true, active = () => true,
-    { indexes, layout = false, snapshot = false, bookPages = false } = {}) {
+    { indexes, layout = false, snapshot = false, bookPages = false, directory } = {}) {
   const target = request.op === "read" ? parse(request.uuid) : undefined;
   const paged = bookPages && rich && layout && !snapshot && target?.type === "JournalEntry";
   if (request.page !== undefined && (!paged || !Number.isSafeInteger(request.page) ||
@@ -237,8 +244,10 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
 
   const populated = pack.index;
   if (!target) {
-    const projection = project(pack, info, gm);
+    const projection = project(pack, info, gm, directory?.after);
     const { versions, docs, truncated } = projection;
+    if (directory?.after && !docs.length) return denied();
+    if (directory && truncated) directory.more = docs.at(-1)?.uuid;
     const revision = await digest(projection.input);
     if (!valid()) return denied();
     const unchanged = revision === request.revision;

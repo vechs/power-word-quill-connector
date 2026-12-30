@@ -340,3 +340,34 @@ test("v14 book reordering invalidates even without scene pins", async t => {
     await run(list);
   }
 });
+
+test("world directory tokens resume exactly once in-session and paging disables deltas", async () => {
+  const { game, run, library } = fixture();
+  game.scenes = [];
+  game.journal = Array.from({length: 9999}, (_, i) => {
+    const book = documentOf("JournalEntry.id" + i, "Guide");
+    book.pages = [documentOf(book.uuid + ".JournalEntryPage.chapter", "Page", 2,
+      {parent:book, type:"text", text:{content:"Body"}})];
+    return book;
+  });
+  const fetch = request => run(request, 1, {sync:1, directoryCursor:1});
+  const first = await fetch(list);
+  assert.equal(first.docs.length, 10000);
+  assert.equal(first.truncated, true);
+  assert.match(first.next, /^[0-9a-f]{64}$/);
+  assert.equal(first.docs.at(-1).uuid, "Actor.sailor");
+  const req = { ...list, cursor:first.next };
+  assert.equal((await run(req, 1, {sync:1})).code, "denied");
+  assert.equal((await fetch({...req, cursor:"0".repeat(64)})).code, "denied");
+  const last = await fetch(req);
+  assert.equal(last.cursor, first.next);
+  assert.equal(last.next, undefined);
+  assert.equal(last.truncated, false);
+  assert.deepEqual(last.docs.map(row => row.uuid), ["Actor.sailor.Item.compass","Item.key"]);
+  assert.equal(library.snapshot, undefined);
+  assert.equal((await fetch(req)).code, "denied");
+  const next = (await fetch(list)).next;
+  library.changed("Item.key");
+  assert.equal((await fetch({...list, cursor:next})).code, "denied");
+  library.close();
+});

@@ -627,7 +627,7 @@ async function sceneMap(scene, level) {
   } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
 }
 
-async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, roots = uuid && [rootOf(uuid)] }) {
+async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -658,10 +658,18 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
       packLink(id, gm, opened) : resolveLink(id, gm, view));
     return targets.get(id);
   };
-  let truncated = false, bytes = 0;
+  let truncated = false, bytes = 0, skipping = !!directory?.after, last;
   function add(doc, kind, parent = "", name = doc.name) {
     name = readableName(doc, gm, kind, name);
     if (!name) return;
+    // Resume only after a still-readable boundary. An actor and a large
+    // inventory can span two pages, so still walk a skipped actor's items.
+    if (skipping) {
+      skipping = doc.uuid !== directory.after;
+      if (kind === "actor") return { skipped:true, row: { name } };
+      return;
+    }
+    if (directory?.more) return;
     let audience = null;
     if (gm && kind === "journal") {
       if (!writable.has(doc.parent)) writable.set(doc.parent, handouts(doc.parent));
@@ -673,10 +681,12 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     // Reserve room for revisions, links, player names and framing.
     if (!uuid) bytes += encoder.encode(JSON.stringify(row)).length + 98;
     if (!uuid && (bytes > limit || rows.size >= LIST_ROWS)) {
+      if (directory) directory.more = last;
       truncated = true;
       return;
     }
     const record = { row, doc };
+    last = doc.uuid;
     rows.set(doc.uuid, record);
     return record;
   }
@@ -705,8 +715,10 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     for (const item of children(actor, actor.items)) {
       const child = add(item, "item", owner.row.name);
       if (child) {
-        link(child, actor.uuid);
-        link(owner, item.uuid);
+        if (!owner.skipped) {
+          link(child, actor.uuid);
+          link(owner, item.uuid);
+        }
       }
     }
   }
@@ -807,6 +819,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     }
     return { op: "read", doc: { ...row, ...body, ...(pins ? { pins } : {}) } };
   }
+  if (directory?.after && !rows.size) return fail("denied");
   const docs = Array.from(rows.values());
   for (let offset = 0; offset < docs.length; offset += 128) {
     await Promise.all(docs.slice(offset, offset + 128).map(async ({ row, doc }) => {
@@ -1043,6 +1056,7 @@ export class Library {
     this.world = game.world.id;
     this.observe = observe;
     this.epoch = 0;
+    this.cursors = new Map();
   }
 
   valid() {
@@ -1053,6 +1067,7 @@ export class Library {
   }
 
   close() {
+    this.cursors.clear();
     this.current?.abort();
     this.current = this.session = undefined;
     this.stopObserving?.();
@@ -1105,6 +1120,7 @@ export class Library {
     if (!this.snapshot || !UUID.test(uuid) || this.dirty.size >= LIST_ROWS ||
         (structural && uuid.startsWith("JournalEntry.") && pinned(uuid, this.gm))) return this.invalidate();
     this.dirty.add(uuid);
+    this.cursors.clear();
     this.epoch++;
     this.scheduleRefresh();
   }
@@ -1112,6 +1128,7 @@ export class Library {
   invalidate() {
     if (!this.valid()) return this.socket.close();
     if (!this.session) return;
+    this.cursors.clear();
     this.epoch++;
     if (this.incremental) {
       this.snapshot = undefined;
@@ -1158,7 +1175,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages, directoryCursor }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -1194,9 +1211,19 @@ export class Library {
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
     const paged = extended && bookPages === 1 && pack && request.op === "read";
     const sceneLevels = extended && this.gm && levels === 1 && reading && request.uuid.startsWith("Scene.");
+    const scope = pack ? "pack" : "list";
+    const directory = directoryCursor === 1 && !snapshot && !wizard &&
+      (request.op === "list" || syncing || (pack && request.op === "pack")) ? {} : undefined;
+    const previous = this.cursors.get(scope);
+    if (directory && request.cursor && previous?.token === request.cursor && previous.pack === request.pack) {
+      directory.after = previous.after;
+      this.cursors.delete(scope);
+    }
     let response, delta;
     try {
-      if (request.page !== undefined && !paged) response = fail("denied");
+      if (request.cursor !== undefined && (!directory?.after || syncing || request.revision !== undefined)) {
+        response = fail("denied");
+      } else if (request.page !== undefined && !paged) response = fail("denied");
       else if (request.level !== undefined && (!sceneLevels || typeof request.level !== "string" ||
           !ID.test(request.level))) response = fail("denied");
       else if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
@@ -1209,7 +1236,7 @@ export class Library {
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
         response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
-          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended, bookPages: paged });
+          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended, bookPages: paged, directory });
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
@@ -1222,7 +1249,7 @@ export class Library {
         }
         response = delta?.response ?? await inspect(this.gm, revision,
           { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended,
-            levels: sceneLevels, level: request.level, opened: this.opened, snapshot });
+            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;
@@ -1248,6 +1275,16 @@ export class Library {
       // targets on the wire, even for the active GM's own offline copy.
       Object.assign(response.doc, { secret: "", managed: false, audience: [], access: "observer", links: [] });
     }
+    if (directory && (response.op === "list" || response.op === "pack")) {
+      this.cursors.delete(scope);
+      if (request.cursor) response.cursor = request.cursor;
+      if (directory.more) {
+        response.next = Array.from(crypto.getRandomValues(new Uint8Array(32)),
+          byte => byte.toString(16).padStart(2, "0")).join("");
+        this.cursors.set(scope, { token:response.next, pack:request.pack, after:directory.more });
+      }
+      if (response.next || response.cursor) this.snapshot = undefined;
+    }
     let encoded = JSON.stringify(response);
     if (encoder.encode(encoded).length > SIZE) {
       if (response.doc?.blocks) {
@@ -1270,7 +1307,7 @@ export class Library {
       else {
         this.opened.clear();
         this.packIndexes = undefined;
-        this.snapshot = response.truncated ? undefined : indexRows(response.docs);
+        this.snapshot = response.truncated || response.cursor ? undefined : indexRows(response.docs);
       }
       this.seq = response.seq;
       this.dirty.clear();
