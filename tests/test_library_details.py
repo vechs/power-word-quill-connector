@@ -20,6 +20,35 @@ def accepts(doc, gm=False, layout=True, snapshot=False):
 
 
 class TestDetails(unittest.IsolatedAsyncioTestCase):
+    def test_compendium_pages_are_live_negotiated_and_bound_to_the_request(self):
+        request = {"op": "read", "uuid": "Compendium.atlas.books.JournalEntry.volume", "page": 2}
+        self.assertTrue(valid_request(request, sync=True, book_pages=True))
+        self.assertFalse(valid_request(request, sync=True))
+        self.assertFalse(valid_request(request, book_pages=True))
+        for bad in (0, -1, True, None, 1.5, "2", 10001):
+            self.assertFalse(valid_request(dict(request, page=bad), sync=True, book_pages=True))
+        for bad in ("JournalEntry.abc", "Compendium.atlas.gear.Item.key"):
+            self.assertFalse(valid_request(dict(request, uuid=bad), sync=True, book_pages=True))
+
+        request.update(layout=True, bookPages=True)
+        base = dict(BASE, kind="journal", uuid=request["uuid"])
+        second = dict(base, page=2, pageCount=3, pageName="Section two")
+
+        def valid(doc, pending=request):
+            return valid_response({"op": "read", "doc": doc}, pending, "world", "user", False, True)
+
+        self.assertTrue(valid(second))
+        self.assertFalse(valid(base))
+        for changes in (dict(snapshot=True), dict(layout=False), dict(bookPages=False), dict(page=1)):
+            self.assertFalse(valid(second, dict(request, **changes)))
+        for changes in (dict(pageCount=1), dict(pageCount=10001), dict(pageName=""),
+                        dict(page=False), dict(pageCount=3.0), dict(pages=[0, 1])):
+            self.assertFalse(valid(dict(second, **changes)))
+        del request["page"]
+        self.assertTrue(valid(base))
+        self.assertTrue(valid(dict(second, page=1)))
+        self.assertFalse(valid(second))
+
     def test_scene_image_is_bounded_live_and_gm_only(self):
         scene = dict(BASE, kind="scene", uuid="Scene.port", pins=[], map=PNG)
         self.assertTrue(accepts(scene, gm=True))

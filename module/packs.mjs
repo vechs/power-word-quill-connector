@@ -161,7 +161,8 @@ function inventory(doc, gm) {
   return { text: names.join("\n"), secret: "" };
 }
 
-function journal(doc, gm, rich, view, resolve, layout) {
+function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
+  const visible = [];
   const parts = [], blocks = [], pages = [];
   let size = 0, runs = 0;
   for (const page of Array.from(doc.pages).sort(bookOrder(doc))) {
@@ -169,7 +170,20 @@ function journal(doc, gm, rich, view, resolve, layout) {
     const name = title(page.name);
     if (!name || !view(page)) continue;
     size += name.length + (page.text?.content?.length ?? 0);
-    if (size > SIZE) return unavailable();
+    if ((!paged && size > SIZE) || (paged && visible.length >= 10000)) return unavailable();
+    visible.push({ page, name });
+  }
+  // Ordinals belong to this user's current authorised order only. Do not
+  // parse hidden pages or retain any body across reads or permission edits.
+  if (paged && (ordinal !== undefined || visible.length > 64 || size > 256 * 1024)) {
+    const number = ordinal ?? 1;
+    const selected = visible[number - 1];
+    if (!selected) return denied();
+    const body = readPage(selected.page, false, rich, resolve);
+    if (!body.text) body.text = "No readable text on this page. Open it in Foundry.";
+    return { ...body, page: number, pageCount: visible.length, pageName: selected.name };
+  }
+  for (const { page, name } of visible) {
     const body = readPage(page, false, rich, resolve);
     if (!body.text) continue;
     parts.push(name + "\n" + body.text);
@@ -194,8 +208,11 @@ function journal(doc, gm, rich, view, resolve, layout) {
 }
 
 export async function inspectPack(gm, request, opened, rich = true, active = () => true,
-    { indexes, layout = false, snapshot = false } = {}) {
+    { indexes, layout = false, snapshot = false, bookPages = false } = {}) {
   const target = request.op === "read" ? parse(request.uuid) : undefined;
+  const paged = bookPages && rich && layout && !snapshot && target?.type === "JournalEntry";
+  if (request.page !== undefined && (!paged || !Number.isSafeInteger(request.page) ||
+      request.page < 1 || request.page > 10000)) return denied();
   const id = request.op === "pack" ? request.pack : target?.pack;
   if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
   const user = game.user, world = game.world, pack = game.packs?.get(id);
@@ -255,7 +272,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   const resolve = snapshot ? null :
     uuid => uuid.startsWith("Compendium.") ? packLink(uuid, gm, opened) : resolveLink(uuid, gm, view);
   let body;
-  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve, layout && !snapshot);
+  if (row.kind === "journal") body = journal(doc, gm, rich, view, resolve, layout && !snapshot, paged, request.page);
   else if (row.kind === "actor") {
     body = inventory(doc, gm);
     if (rich && layout && !snapshot && (gm || row.access === "owner")) body.details = actorDetails(doc);

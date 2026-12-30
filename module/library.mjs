@@ -1127,7 +1127,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -1161,10 +1161,12 @@ export class Library {
     const reading = request.op === "read" && UUID.test(request.uuid);
     const pack = this.incremental && (request.op === "pack" ||
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
+    const paged = extended && bookPages === 1 && pack && request.op === "read";
     const sceneLevels = extended && this.gm && levels === 1 && reading && request.uuid.startsWith("Scene.");
     let response, delta;
     try {
-      if (request.level !== undefined && (!sceneLevels || typeof request.level !== "string" ||
+      if (request.page !== undefined && !paged) response = fail("denied");
+      else if (request.level !== undefined && (!sceneLevels || typeof request.level !== "string" ||
           !ID.test(request.level))) response = fail("denied");
       else if (snapshot !== undefined && (snapshot !== 1 || !this.incremental ||
           (!reading && !pack) || request.uuid?.startsWith("Scene."))) response = fail("denied");
@@ -1176,7 +1178,7 @@ export class Library {
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
         response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
-          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended });
+          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended, bookPages: paged });
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
@@ -1220,6 +1222,10 @@ export class Library {
       if (response.doc?.blocks) {
         delete response.doc.blocks;
         delete response.doc.pages;
+        encoded = JSON.stringify(response);
+      }
+      if (response.doc?.page && encoder.encode(encoded).length > SIZE) {
+        response.doc.text = "This page is too large. Open it in Foundry.";
         encoded = JSON.stringify(response);
       }
       if (encoder.encode(encoded).length > SIZE) {

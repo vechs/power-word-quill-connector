@@ -482,6 +482,31 @@ class Session(RelayFixture):
         for ws in [reader, recorder, publisher]:
             self.assertEqual((await ws.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
 
+    async def test_live_book_pages_require_negotiation(self):
+        gm = await self.roster()
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        await self.library(verifier, 403)
+        headers = {**bearer(THREE), "X-PWQ-Library": "sync1", "X-Call-Notes-Protocol": "2",
+                   "X-PWQ-Documents": "1", "X-PWQ-Book-Pages": "1"}
+        reader = await self.client.ws_connect("/v2/library", headers=headers)
+        self.addAsyncCleanup(reader.close)
+        uuid = "Compendium.guide.books.JournalEntry.volume"
+        for target in (1, 3):
+            request = {"op": "read", "uuid": uuid}
+            if target != 1:
+                request["page"] = target
+            await reader.send_json(request)
+            packet = await gm.receive_json(timeout=2)
+            self.assertEqual(packet["bookPages"], 1)
+            self.assertEqual(packet["request"], request)
+            doc = {"uuid": uuid, "name": "Volume", "kind": "journal", "access": "observer",
+                   "revision": "0" * 64, "parent": "", "text": "Page text", "secret": "", "audience": [],
+                   "managed": False, "links": [], "page": target, "pageName": "Chapter", "pageCount": 200}
+            reply = {"op": "read", "doc": doc}
+            await gm.send_json({"library": 2, "session": packet["session"], "chunk": json.dumps(reply), "last": True})
+            self.assertEqual(await reader.receive_json(timeout=2), reply)
+
     async def test_gm_scene_levels_require_live_capability_and_echo_the_target(self):
         gm = await self.roster()
         verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()

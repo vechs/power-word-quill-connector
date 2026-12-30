@@ -353,7 +353,7 @@ def valid_wizard(request):
                 integer(c["count"], 1, 20) for c in d["creatures"]))
 
 
-def valid_request(data, sync=False, levels=False):
+def valid_request(data, sync=False, levels=False, book_pages=False):
     if type(data) is not dict:
         return False
     if data == {"op": "list"}:
@@ -365,6 +365,9 @@ def valid_request(data, sync=False, levels=False):
                 type(data["pack"]) is str and PACK_ID.fullmatch(data["pack"]) and
                 ("revision" not in data or type(data["revision"]) is str and HEX.fullmatch(data["revision"])))
     if data.get("op") == "read":
+        if sync and book_pages and set(data) == {"op", "uuid", "page"}:
+            return (pack_uuid(data["uuid"], "journal") and type(data["page"]) is int and
+                    1 <= data["page"] <= 10000)
         if levels and set(data) == {"op", "uuid", "level"}:
             return valid_uuid(data["uuid"], "scene") and valid_id(data["level"])
         return set(data) == {"op", "uuid"} and (valid_uuid(data["uuid"]) or sync and pack_uuid(data["uuid"]))
@@ -465,7 +468,7 @@ def scene_png(text):
             all(1 <= int.from_bytes(data[i:i + 4], "big") <= 2048 for i in (16, 20)))
 
 
-def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False):
+def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False, book_pages=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "subtype" in doc:
         keys.add("subtype")
@@ -477,6 +480,12 @@ def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False
         if type(doc) is dict and "blocks" in doc:
             keys.add("blocks")
             if doc.get("kind") not in ("journal", "item") or not valid_blocks(doc["blocks"], sync):
+                return False
+        if type(doc) is dict and "page" in doc:
+            keys.update(("page", "pageCount", "pageName"))
+            if not (sync and layout and book_pages and pack and doc.get("kind") == "journal" and
+                    "pages" not in doc and type(doc["page"]) is int and type(doc.get("pageCount")) is int and
+                    1 <= doc["page"] <= doc["pageCount"] <= 10000 and valid_text(doc.get("pageName"), 160)):
                 return False
         if type(doc) is dict and "pages" in doc:
             keys.add("pages")
@@ -589,7 +598,9 @@ def valid_response(data, request, world, user, gm, sync=False):
         return (set(data) == {"op", "doc"} and data["op"] == "read" and
                 valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None,
                                layout=bool(request.get("layout") and not request.get("snapshot")),
-                               levels=request.get("levels", False)) and
+                               levels=request.get("levels", False), book_pages=request.get("bookPages", False)) and
+                ("page" not in request or data["doc"].get("page") == request["page"]) and
+                ("page" not in data["doc"] or data["doc"]["page"] == request.get("page", 1)) and
                 ("level" not in request or data["doc"].get("level") == request["level"]) and
                 data["doc"]["uuid"] == request["uuid"])
     if request["op"] == "pack":
@@ -887,7 +898,8 @@ class Library:
                 return  # Already replaced the pending payload with invalidate.
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
-    async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False):
+    async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
+                    book_pages=False):
         self.wizard = wizard
         self.browser = browser
         self.sync, self.current = sync, current
@@ -927,7 +939,8 @@ class Library:
                         await self.forward(request)
                         continue
                 allow_levels = self.gm and layout and levels and not snapshot
-                if not wizard and not valid_request(request, self.sync, allow_levels):
+                allow_pages = book_pages and self.sync and layout and not snapshot and not browser and not wizard
+                if not wizard and not valid_request(request, self.sync, allow_levels, allow_pages):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
@@ -955,6 +968,11 @@ class Library:
                     if layout and not snapshot:
                         envelope["layout"] = 1
                         self.pending["layout"] = True
+                        if allow_pages and pack_uuid(request["uuid"], "journal"):
+                            envelope["bookPages"] = 1
+                            self.pending["bookPages"] = True
+                            if "page" in request:
+                                self.pending["page"] = request["page"]
                         if allow_levels and valid_uuid(request["uuid"], "scene"):
                             envelope["levels"] = 1
                             self.pending["levels"] = True
@@ -1417,7 +1435,8 @@ class Relay:
                         return False
                 await bridge.serve(ws, sync, current,
                                    request.headers.getall("X-PWQ-Documents", []) == ["1"],
-                                   request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"])
+                                   request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"],
+                                   book_pages=request.headers.getall("X-PWQ-Book-Pages", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:

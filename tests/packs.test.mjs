@@ -470,3 +470,47 @@ test("media-only pack books keep their headings while media stays in Foundry", a
   assert.equal(doc.pages.length,3);
   assert.doesNotMatch(JSON.stringify(doc), /private|map.pdf|GM note/);
 });
+
+test("negotiated large books parse one current authorised page at a time without exposing siblings", async t => {
+  const { add, library, socket } = setup();
+  const book = add("JournalEntry", "atlas.books").addDoc("volume", "Volume");
+  book.pages = Array.from({length: 301}, (_, i) => documentOf(
+    book.uuid + ".JournalEntryPage.p" + i, i === 1 ? "Hidden" : "Page " + i, 2,
+    { parent: book, sort: i, visible: i !== 1, type: "text", text: { content: "a".repeat(16384) } }
+  )).reverse();
+  const parse = t.mock.method(document, "createElement");
+  let answer;
+  socket.send = data => { answer = JSON.parse(JSON.parse(data).chunk); };
+  const fetch = async (page, extra = {}) => {
+    const request = read(book);
+    if (page !== undefined) request.page = page;
+    answer = undefined;
+    await library.handle({ session:"live", request, rich:1, layout:1, bookPages:1, sync:1, ...extra });
+    return answer;
+  };
+  const first = (await fetch()).doc;
+  assert.deepEqual([first.name, first.pageName, first.page, first.pageCount], ["Volume", "Page 0", 1, 300]);
+  assert.equal(first.pages, undefined);
+  assert.equal(parse.mock.callCount(), 1);
+  const second = (await fetch(2)).doc;
+  assert.equal(second.pageName, "Page 2");
+  assert.doesNotMatch(JSON.stringify(second), /Private|Hidden|Page 0/);
+  assert.equal(parse.mock.callCount(), 2);
+  assert.deepEqual(await fetch(301), denied);
+  book.pages[0].visible = false;
+  assert.deepEqual(await fetch(300), denied);
+  for (const page of [0, -1, null, false, 1.2, "1", 10001]) assert.deepEqual(await fetch(page), denied);
+  for (const extra of [{ bookPages:0 }, { layout:0 }, { sync:0 }, { snapshot:1 }]) {
+    assert.deepEqual(await fetch(2, extra), denied);
+  }
+  assert.equal(parse.mock.callCount(), 2);
+  book.pages = book.pages.slice(-3);
+  const small = (await fetch()).doc;
+  assert.equal(small.page, undefined);
+  assert.equal(small.pages.length, 2);
+  book.pages[0].text.content = "a".repeat(270000);
+  assert.equal((await fetch()).doc.pageCount, 2);
+  const snapshot = (await fetch(undefined, { snapshot:1 })).doc;
+  assert.equal(snapshot.page, undefined);
+  assert.ok(snapshot.text.includes("Page 0") && snapshot.text.includes("Page 2"));
+});
