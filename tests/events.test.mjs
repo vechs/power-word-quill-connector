@@ -316,3 +316,24 @@ test("event deduplication is bounded and scoped, and a failed send cannot reserv
   for (let i=0; i<4096; i++) history.publish(game, {id:String(i)}, send);
   assert.equal(history.publish(game, event, send), true);
 });
+
+test("public system categories apply existing filters without projecting targets or hidden actions", () => {
+  const five = {...game, system:{id:"dnd5e"}};
+  for (const type of ["attack", "damage", "save", "healing", "check"]) {
+    const message = {...roll, type, system:{type:"ability", targets:["Private"], dc:19}};
+    const projected = project(five, message);
+    assert.equal(projected.kind,type);
+    assert.doesNotMatch(JSON.stringify(projected), /Private|dc|19|SECRET/);
+    assert.equal(project(five, message, {[type]:false}),null);
+    assert.equal(project(five,{...message,blind:true}),null);
+    assert.equal(project(game, message).kind,"roll");
+  }
+  assert.equal(project(five,{...roll,type:"check",system:{type:"initiative"}}).kind,"initiative");
+  for (const [type, kind] of [["counteract-check","check"],["spell-cast","spell"],["area-fire","attack"],["auto-fire","attack"]]) {
+    const msg = contextRoll({type, messageMode:"publicroll", outcome:"Private", dc:23});
+    assert.equal(project(game, msg).kind,kind);
+    assert.doesNotMatch(JSON.stringify(project(game, msg)), /Private|23|SECRET/);
+    assert.equal(project(game, msg, {[kind]:false}),null);
+    assert.equal(project(game, contextRoll({type, messageMode:"gmroll"})),null);
+  }
+});

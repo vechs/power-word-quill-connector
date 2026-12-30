@@ -36,16 +36,26 @@ function plainChat(content) {
   return text.replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&apos;", "'");
 }
 
-function kindOf(message, pf, rolled) {
+function kindOf(message, pf, rolled, system) {
   const context = pf?.context;
   const options = context?.options;
   if (rolled && context?.isReroll === true && Array.isArray(options) && options.includes("check:hero-point")) {
     return "hero_point";
   }
   if (rolled && message.flags?.core?.initiativeRoll === true) return "initiative";
+  // Use recognised chat subtypes only after the public roll checks. Never
+  // collect the chat card's prompt, save DC, target or damage application.
+  if (rolled && system === "dnd5e") {
+    switch (message.type) {
+      case "check": return message.system?.type === "initiative" ? "initiative" : "check";
+      case "attack": case "damage": case "save": case "healing": return message.type;
+    }
+  }
   if (pf) {
     switch (context?.type) {
-      case "attack-roll": return "attack";
+      case "attack-roll": case "area-fire": case "auto-fire": return "attack";
+      case "counteract-check": return "check";
+      case "spell-cast": return "spell";
       case "damage-roll": return context.sourceType === "healing" ? "healing" : "damage";
       case "saving-throw": return "save";
       case "initiative": return "initiative";
@@ -219,12 +229,12 @@ export function project(game, message, filters = {}, gmRecorder = false, styledR
   const pf = game.system.id === "pf2e" ? message.flags?.pf2e : null;
   const context = pf?.context;
   if (context?.secret || context?.options?.includes?.("secret") ||
-      [message.rollMode, context?.rollMode].some(mode => mode != null && !["publicroll", "public"].includes(mode))) {
+      [message.rollMode, context?.rollMode, context?.messageMode].some(mode => mode != null && !["publicroll", "public"].includes(mode))) {
     return null;
   }
 
   const rolled = message.isRoll === true;
-  const kind = kindOf(message, pf, rolled);
+  const kind = kindOf(message, pf, rolled, game.system.id);
   if (!enabled({ kind }, filters) || rolled !== Boolean(message.rolls?.length)) return null;
 
   const speaker = message.speaker ?? {};
