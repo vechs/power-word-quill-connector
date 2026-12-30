@@ -1,6 +1,6 @@
 // Compendiums are independent of the world directory. Foundry owns the
 // lightweight indexes. Never fetch a document to enumerate a pack or link.
-import { actorDetails, bookOrder, permanentObserver, digest, enrich, fullGM, identified, itemBody, journalBody, journalView, label, resolveLink } from "./library.mjs";
+import { actorDetails, bookOrder, permanentObserver, digest, enrich, fullGM, identified, itemBody, readPage, journalView, label, resolveLink } from "./library.mjs";
 
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -166,11 +166,11 @@ function journal(doc, gm, rich, view, resolve, layout) {
   let size = 0, runs = 0;
   for (const page of Array.from(doc.pages).sort(bookOrder(doc))) {
     if (!childOf(page, doc, "JournalEntryPage", gm)) continue;
-    const name = title(page.name), content = page.text?.content;
-    if (!name || !view(page) || typeof content !== "string") continue;
-    size += name.length + content.length;
+    const name = title(page.name);
+    if (!name || !view(page)) continue;
+    size += name.length + (page.text?.content?.length ?? 0);
     if (size > SIZE) return unavailable();
-    const body = journalBody(content, false, rich, resolve);
+    const body = readPage(page, false, rich, resolve);
     if (!body.text) continue;
     parts.push(name + "\n" + body.text);
     // The relay limits cover the entire entry, including tables and our

@@ -459,3 +459,14 @@ test("v14 pack journals order inherited text pages and omit hidden siblings", as
   const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, { layout: true });
   assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["First", "Last"]);
 });
+
+test("media-only pack books keep their headings while media stays in Foundry", async () => {
+  const { add } = setup();
+  const book = add("JournalEntry", "atlas.books").addDoc("volume", "Volume");
+  book.pages = ["pdf", "video", "image"].map(type => documentOf(
+    book.uuid + ".JournalEntryPage." + type, type, 2,
+    {parent:book, type, src:"/private/map.pdf", image:{caption:"GM note"}}));
+  const { doc } = await inspectPack(false, read(book), new Set(), true, () => true, { layout:true });
+  assert.equal(doc.pages.length,3);
+  assert.doesNotMatch(JSON.stringify(doc), /private|map.pdf|GM note/);
+});

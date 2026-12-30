@@ -728,3 +728,28 @@ test("v14 journal categories order authorised pages and inherit only permanent a
   assert.deepEqual(await list(), []);
   assert.equal((await run({op:"read",uuid:first.uuid})).code, "denied");
 });
+
+test("mixed Adventure Books keep every readable media page without exporting assets", async () => {
+  const { journal, run, page } = fixture();
+  journal.flags = { [MEJ]: { pagetype: "image", img: "Private" } };
+  for (const type of ["image", "pdf", "video", "unknown"]) {
+    journal.pages.push(documentOf(journal.uuid + ".JournalEntryPage." + type, type, 2, {
+      type, src: "https://example.org/private.webp", parent: journal, text: {content: "Private"},
+      image: {caption:"Private"}, sort:2
+    }));
+  }
+  const names = async () => (await run({op:"list"})).docs.filter(d => d.kind === "journal").map(d => d.name);
+  assert.deepEqual(await names(), [page.name, "image", "pdf", "video"]);
+  for (const media of journal.pages.slice(-4,-1)) {
+    const read = {op:"read",uuid:media.uuid};
+    const {doc} = await run(read);
+    assert.match(doc.text, /Open in Foundry/);
+    assert.deepEqual(doc.blocks[0].runs, [{text:doc.text}]);
+    assert.doesNotMatch(JSON.stringify(doc), /private|https:|Public text/i);
+    media.ownership.reader = 0;
+    assert.equal((await run(read)).code, "denied");
+  }
+  assert.deepEqual(await names(), [page.name]);
+  journal.flags[MEJ]["sheet-settings"] = {tabs:{description:{shown:false}}};
+  assert.deepEqual(await names(), []);
+});

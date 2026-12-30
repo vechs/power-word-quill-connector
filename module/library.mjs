@@ -291,6 +291,29 @@ function enhanced(doc) {
     /monks-?enhanced-?journal/i.test(doc?.flags?.core?.sheetClass ?? "");
 }
 
+const MEDIA = new Map([["image", "Image"], ["video", "Video"], ["pdf", "PDF"]]);
+
+// Adventure Book uses a native page type on its parent as a creation hint.
+// Never treat unknown Enhanced Journal settings or custom sheets as native.
+function nativeBook(entry) {
+  if (!enhanced(entry)) return true;
+  const flags = entry.flags?.[MEJ];
+  return flags && !String(entry.type).startsWith(MEJ + ".") &&
+    !/monks-?enhanced-?journal/i.test(entry.flags?.core?.sheetClass ?? "") &&
+    (flags.pagetype === "text" || MEDIA.has(flags.pagetype)) &&
+    !flags.type && !flags.subtype && !flags["sheet-settings"];
+}
+
+// Never fetch a media asset or relay its location, caption, alternate text
+// or unrelated rich text. These references are placeholders, including in packs.
+export function readPage(page, gm, rich, resolve) {
+  if (page.type === "text" || !MEDIA.has(page.type)) {
+    return journalBody(page.text?.content, gm, rich, resolve, page);
+  }
+  const text = MEDIA.get(page.type) + " page. Open in Foundry to view this media.";
+  return { text, secret: "", ...(rich ? { blocks: [{ kind: "paragraph", runs: [{ text }] }] } : {}) };
+}
+
 function journalView(gm) {
   const enabled = game.modules?.get(MEJ)?.active === true;
   let settings, defaults;
@@ -303,12 +326,11 @@ function journalView(gm) {
 
   return page => {
     const entry = page.parent;
-    if (!enhanced(entry) && !enhanced(page)) return page.type === "text" ? "native" : undefined;
+    if (!enhanced(page) && nativeBook(entry)) {
+      return page.type === "text" ||
+        (MEDIA.has(page.type) && typeof page.src === "string" && page.src.trim()) ? "native" : undefined;
+    }
     const flags = page.flags?.[MEJ], parent = entry.flags?.[MEJ];
-    // An ordinary adventure book created through the plugin's page picker
-    // can have a parent pagetype of text, with no enhanced page at all.
-    if (page.type === "text" && !enhanced(page) && parent?.pagetype === "text" &&
-        !parent.type && !parent.subtype && !parent["sheet-settings"]) return "native";
     if (!settings || flags?.subtype || parent?.subtype || typeof page.text?.content !== "string" ||
         !page.text.content.trim()) return;
 
@@ -680,7 +702,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const modified = doc._stats?.modifiedTime;
     const known = item && identified(doc);
     const links = snapshot ? null : resolve;
-    if (row.kind === "journal") body = journalBody(doc.text?.content, gm && !snapshot && !row.subtype, rich, links, doc);
+    if (row.kind === "journal") body = readPage(doc, gm && !snapshot && !row.subtype, rich, links);
     else if (rich && known) body = itemBody(doc, links);
     else body = { text: pins ? "" : row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
