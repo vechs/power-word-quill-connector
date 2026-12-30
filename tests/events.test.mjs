@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { project } from "../module/events.mjs";
+import { EventHistory, project } from "../module/events.mjs";
 
 const actor = { id: "A", type: "character", hasPlayerOwner: true };
 const token = { actor, hidden: false, name: "Kelemvor", playersCanSeeName: true };
@@ -297,4 +297,22 @@ test("explicit arithmetic and success counts cannot manufacture a d20 bonus", ()
   assert.equal(read([d20, { operator: "-" }, { number: 2 }], -1).d20, 1);
   Object.assign(d20.results[0], { count: 1, success: true });
   assert.equal(read([d20], 1).d20, undefined);
+});
+
+test("event deduplication is bounded and scoped, and a failed send cannot reserve an ID", () => {
+  const history = new EventHistory();
+  const game = { world:{id:"one"}, user:{id:"a",isGM:false} };
+  const event = {id:"same"};
+  assert.throws(() => history.publish(game, event, () => { throw Error(); }));
+  const send = () => {};
+  assert.equal(history.publish(game, event, send), true);
+  assert.equal(history.publish(game, event, assert.fail), false);
+  game.world.id = "two";
+  assert.equal(history.publish(game, event, send), true);
+  game.user.id = "b";
+  assert.equal(history.publish(game, event, send), true);
+  game.user.isGM = true;
+  assert.equal(history.publish(game, event, send), true);
+  for (let i=0; i<4096; i++) history.publish(game, {id:String(i)}, send);
+  assert.equal(history.publish(game, event, send), true);
 });

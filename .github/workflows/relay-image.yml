@@ -37,6 +37,8 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install -r relay/requirements.txt
       - run: node --test tests/*.test.mjs
+      - run: node tests/bench-books.mjs
+      - run: node tests/bench-session.mjs
       - run: python3 relay/test_server.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Stamp and verify the installer before publishing either artifact

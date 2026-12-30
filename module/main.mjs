@@ -1,4 +1,4 @@
-import { clean, Encounters, FILTERS, markersEnabled, project } from "./events.mjs";
+import { clean, Encounters, EventHistory, FILTERS, markersEnabled, project } from "./events.mjs";
 
 import { digest, fullGM, journalCoverage, Library } from "./library.mjs";
 
@@ -11,6 +11,7 @@ const legacyKey = () => [MODULE, game.world.id, game.user.id, role()].join(".");
 const registered = new Set();
 let socket, retry, handshake, encounters, listening = false, ready = false, generation = 0, failures = 0;
 let rejections = 0;
+let history = new EventHistory();
 let status = "Offline", waitingForGM = false;
 let lastRoster, library, detailedRolls = false, styledRolls = false, showDice = false;
 
@@ -183,6 +184,7 @@ async function register(button) {
     if (setup && !setup.current()) throw Error();
     await storeConnection({ url, token, ...(access ? { library: access } : {}), ...(recorder ? { recorder } : {}) });
     if (saved?.url !== url || saved?.token !== token || saved?.library !== access) revokeLibrary();
+    if (saved?.url !== url || saved?.token !== token || saved?.recorder !== recorder) history = new EventHistory();
     return restart();
   } catch {
     ui.notifications.error("PW: Quill (Connector) needs HTTPS, a 64-character lowercase hexadecimal key and permission to save settings.");
@@ -190,6 +192,7 @@ async function register(button) {
 }
 
 async function unregister() {
+  history = new EventHistory();
   revokeLibrary();
   stop();
   try {
@@ -591,7 +594,7 @@ Hooks.on("createChatMessage", message => {
     const event = project(game, message, filters(), fullGM(), styledRolls, showDice);
     if (!event) return;
     if (!detailedRolls) delete event.d20;
-    socket.send(JSON.stringify(event));
+    history.publish(game, event, row => socket.send(JSON.stringify(row)));
   } catch {
     // Unknown system data fails closed. Never log the underlying message.
   }

@@ -280,6 +280,8 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.equal(JSON.parse(recorder.sent.at(-1)).dice, undefined);
   recorder.onmessage({ data: JSON.stringify({ listening: true, dieStyle: 1, dice: 1 }) });
   hooks.createChatMessage(publicRoll);
+  assert.equal(recorder.sent.length, beforeRoll + 1);
+  hooks.createChatMessage({ ...publicRoll, id: "nextRoll" });
   assert.deepEqual(JSON.parse(recorder.sent.at(-1)).dieStyle, { body: 0xffee99 });
   assert.equal(JSON.parse(recorder.sent.at(-1)).dice.faces[1].value, 7);
   hooks.createChatMessage({ ...publicRoll, whisper: ["boss"] });

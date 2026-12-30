@@ -288,6 +288,27 @@ export function project(game, message, filters = {}, gmRecorder = false, styledR
   return { ...event, kind, text };
 }
 
+// Hooks may repeat around a reconnect. Remember only public message IDs
+// actually handed to the socket in this tab, never chat or roll contents.
+// Receiver deduplication still applies across browser reloads or lost receipts.
+export class EventHistory {
+  #ids = new Set();
+  #scope;
+
+  publish(game, event, send) {
+    const scope = JSON.stringify([game.world.id, game.user.id, game.user.isGM]);
+    if (this.#scope !== scope) {
+      this.#scope = scope;
+      this.#ids.clear();
+    }
+    if (!event || this.#ids.has(event.id)) return false;
+    send(event);
+    if (this.#ids.size >= 4096) this.#ids.delete(this.#ids.values().next().value);
+    this.#ids.add(event.id);
+    return true;
+  }
+}
+
 // Older saved filters include encounter: true even on browsers where no
 // encounter could ever be recorded. Require an explicit choice there.
 export function markersEnabled(game, selected) {
