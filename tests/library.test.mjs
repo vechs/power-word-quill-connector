@@ -770,3 +770,39 @@ test("local visibility checks count only supported current world pages without r
   page.ownership.reader = 0;
   assert.deepEqual(journalCoverage(), {journals:0, text:0, media:0, enhanced:0});
 });
+
+test("only allowlisted numeric PF2e and dnd5e metrics reach live projections", async () => {
+  const { game, run } = fixture(gm);
+  const item = game.items[0], actor = game.actors[0];
+  const inspect = async doc => (await run({op:"read", uuid:doc.uuid}, 1, {layout:1})).doc;
+  const metrics = async doc => Object.fromEntries((await inspect(doc)).details.map(d => [d.label, d.value]));
+  game.system = {id:"pf2e"};
+  actor.system = { resources:{heroPoints:{value:1, max:3}}, skills:{
+    athletics:{mod:9, note:"Private"}, acrobatics:{mod:"Private"}, stealth:{mod:12, visible:false},
+    survival:{mod:-1}, secret:{mod:70}
+  } };
+  item.type = "weapon";
+  item.system = {range:60, reload:{value:1}, acBonus:5, uses:{max:6, spent:2}};
+  assert.deepEqual(await metrics(actor), {"Hero points":"1 / 3", Athletics:"9", Survival:"-1"});
+  assert.deepEqual(await metrics(item), {Type:"weapon", "Range increment":"60 ft", Reload:"1"});
+  item.type = "armor";
+  assert.deepEqual(await metrics(item), {Type:"armor", "AC bonus":"5"});
+  game.system.id = "dnd5e";
+  actor.system = {attributes:{spelldc:14},skills:{ins:{passive:11}, inv:{passive:"Private"}}};
+  assert.deepEqual(await metrics(actor), {"Spell save DC":"14", "Passive insight":"11"});
+  assert.deepEqual(await metrics(item), {Type:"armor", "Uses left":"4 / 6"});
+});
+
+test("moving a pin between permitted levels while rendering invalidates the selected subset", async () => {
+  const { scene, run } = fixture(gm);
+  const levels = ["deck","hold"].map(id => ({ parent:scene, name:id, id }));
+  scene.levels = new Map(levels.map(level => [level.id, level]));
+  scene.availableLevels = new Set(levels);
+  scene.notes = [{...scene.notes[0], levels:new Set(["deck"])}];
+  scene.createThumbnail = async () => {
+    scene.notes[0].levels = new Set(["hold"]);
+    return {};
+  };
+  const result = await run({op:"read",uuid:scene.uuid,level:"deck"}, 1, {layout:1,levels:1});
+  assert.deepEqual(result, {op:"error",code:"denied"});
+});

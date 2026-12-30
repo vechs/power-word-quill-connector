@@ -551,11 +551,18 @@ function itemBody(item, resolve) {
     }
     if (numeric(range?.reach) && range.reach > 0) detail("Reach", range.reach + unit);
     if (numeric(system.armor?.value) && system.armor.value > 0) detail("Armour class", system.armor.value);
+    if (numeric(system.uses?.max) && system.uses.max > 0 && numeric(system.uses.spent) &&
+        system.uses.spent <= system.uses.max) detail("Uses left", (system.uses.max - system.uses.spent) + " / " + system.uses.max);
   } else if (game.system?.id === "pf2e") {
     const { hardness, hp, actions } = system;
     if (numeric(hardness) && hardness > 0) detail("Hardness", hardness);
     if (numeric(hp?.value) && numeric(hp.max) && hp.max > 0) detail("Hit points", hp.value + " / " + hp.max);
     if (Number.isInteger(actions?.value) && [1, 2, 3].includes(actions.value)) detail("Actions", actions.value);
+    if (item.type === "weapon") {
+      if (numeric(system.range) && system.range > 0) detail("Range increment", system.range + " ft");
+      if (numeric(system.reload?.value)) detail("Reload", system.reload.value);
+    }
+    if (item.type === "armor" && numeric(system.acBonus)) detail("AC bonus", system.acBonus);
   }
   if (details.length) body.details = details;
   return body;
@@ -595,6 +602,9 @@ export function actorDetails(actor) {
   if (game.system?.id === "dnd5e") {
     add("Proficiency", a.prof);
     add("Passive perception", s.skills?.prc?.passive);
+    add("Spell save DC", a.spelldc);
+    add("Passive insight", s.skills?.ins?.passive);
+    add("Passive investigation", s.skills?.inv?.passive);
     for (const key of ["fly", "climb", "swim", "burrow"]) {
       const movement = a.movement?.[key];
       if (Number.isFinite(movement) && movement > 0) add(key[0].toUpperCase() + key.slice(1), movement);
@@ -603,8 +613,14 @@ export function actorDetails(actor) {
     add("Class DC", a.classDC);
     const focus = s.resources?.focus;
     if (Number.isFinite(focus?.max) && focus.max > 0) add("Focus", focus, focus.max);
+    const hero = s.resources?.heroPoints;
+    if (Number.isFinite(hero?.max) && hero.max > 0) add("Hero points", hero, hero.max);
+    for (const key of ["athletics", "acrobatics", "stealth", "survival", "medicine", "diplomacy"]) {
+      const skill = s.skills?.[key];
+      if (skill?.visible !== false && Number.isFinite(skill?.mod)) add(key[0].toUpperCase() + key.slice(1), skill.mod);
+    }
   }
-  return details;
+  return details.slice(0, 24);
 }
 
 // Render only the requested background. Do not change the viewed level on
@@ -739,7 +755,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const record = rows.get(uuid);
     if (!record) return fail("denied");
     const { row, doc } = record;
-    let body, selectedLevel, pins = record.pins;
+    let body, selectedLevel, selectedPins, pins = record.pins;
     const item = row.kind === "item";
     const book = row.kind === "journal" ? doc.parent : null;
     const modified = doc._stats?.modifiedTime;
@@ -762,11 +778,14 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
           if (levels) {
             body.level = current.id;
             body.levels = options;
-            const permittedLinks = new Set(row.links);
-            pins = mapPins(doc, id => {
-              const target = destination(id);
-              return permittedLinks.has(target) ? target : undefined;
-            }, true, [current]);
+            selectedPins = () => {
+              const permittedLinks = new Set(row.links);
+              return mapPins(doc, id => {
+                const target = destination(id);
+                return permittedLinks.has(target) ? target : undefined;
+              }, true, [current]);
+            };
+            pins = selectedPins();
           }
         }
       } else if (level !== undefined) return fail("denied");
@@ -807,7 +826,9 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
       // chain before sending any pin names, including on player-only schematics.
       targets.clear();
       view = journalView(gm);
-      if (find(game.scenes, doc.id) !== doc || !permitted(doc, gm) ||
+      if (find(game.scenes, doc.id) !== doc || doc.uuid !== uuid ||
+          readableName(doc, gm, "scene", !gm && doc.navName ? doc.navName : doc.name) !== row.name ||
+          doc._stats?.modifiedTime !== modified || (selectedPins && JSON.stringify(selectedPins()) !== JSON.stringify(pins)) ||
           JSON.stringify(mapPins(doc, destination, gm, record.levels)) !== JSON.stringify(record.pins) ||
           row.links.some(id => !resolve(id))) return fail("denied");
       body.text = [...new Set(pins.map(pin => pin.uuid))].map(id => resolve(id).name).join("\n");
