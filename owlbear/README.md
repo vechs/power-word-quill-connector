@@ -1,6 +1,6 @@
 # Owlbear Rodeo character selection
 
-This optional extension runs inside Owlbear Rodeo. It lets a GM preview the visible character labels they selected and copy them into the read-only Owlbear preview in Power Word Quill. It has no connection to PWQ Server, the Foundry module or the relay. The extension makes no scene edits and subscribes to no item stream. PWQ does not embed Owlbear.
+This optional extension runs inside Owlbear Rodeo. It lets a GM follow or preview the visible character labels they selected and copy them into the read-only Owlbear preview in Power Word Quill. It has no connection to PWQ Server, the Foundry module or the relay. The extension makes no scene edits and subscribes to changes only while following a selection. PWQ does not embed Owlbear.
 
 ## Build and install
 
@@ -26,6 +26,8 @@ Only unattached, visible character images with plain label text are eligible. Hi
 ```json
 {"provider":"owlbear","version":1,"labels":["Mara","Reef stalker","Reef stalker"]}
 ```
+
+Choose **Follow selection** for a live local preview while the popover is visible. Updates invalidate the old selection immediately. After 200 ms of quiet, the extension checks the current GM role and reads the selected tokens again. Changes never write the clipboard. Switching scenes, leaving the popover, losing GM access or choosing **Copy JSON** stops the subscription. The PWQ campaign receives only the selection you explicitly copy and paste.
 
 Selection, scene or role changes can clear the preview. Automatic copying rechecks access and rereads the labels. Refresh the preview after a change. The copied text is a snapshot that anyone can edit. It proves no identity or permission and cannot grant access to a campaign.
 
