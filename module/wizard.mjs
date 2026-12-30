@@ -1,3 +1,4 @@
+import { placementOptions, stageEncounter, notifyStage } from "./staging.mjs";
 // This module projects a closed schema. Never spread a proposal into a Document.
 const exact = (obj, fields) => obj && typeof obj === "object" && !Array.isArray(obj) &&
   Object.keys(obj).length === fields.length && fields.every(key => Object.hasOwn(obj, key));
@@ -122,17 +123,20 @@ function localOptions(d, escape) {
     return entries;
   });
   if (choices.some(rows => !rows.size)) return;
+  const placement = placementOptions(d, escape);
   return {
     content: `<details><summary>Stage linked encounter</summary>
       <p>Optional. Select a world NPC for every group, or leave all blank.
-      This creates a private journal only. No tokens or combat are created.</p>
+      Create approves only the private journal.</p>
       ${choices.map((rows,i) => `<label>${escape(d.creatures[i].name)} · Level ${d.creatures[i].level}
         <select name="npc${i}"><option value="">No link</option>
         ${Array.from(rows, ([id, row]) => `<option value="${id}">${escape(row.name)} · ${id}</option>`).join("")}
-        </select></label>`).join("")}</details>`,
+        </select></label>`).join("")}
+      ${placement?.content ?? ""}</details>`,
     select(fields) {
       const ids = choices.map((_, i) => fields?.["npc" + i]?.value);
-      return ids.some(Boolean) ? { refs:ids.map((id, i) => ({ id, ...choices[i].get(id) })) } : true;
+      const stage = placement?.select(fields);
+      return ids.some(Boolean) || stage ? { refs:ids.map((id, i) => ({ id, ...choices[i].get(id) })), stage } : true;
     }
   };
 }
@@ -197,6 +201,12 @@ export async function createWizard(request, active, signal, review, escape) {
       created.ownership?.default !== CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE ||
       Object.entries(created.ownership).some(([id, level]) => level > 0 && !game.users.get(id)?.isGM)) {
     return result("conflict");
+  }
+  if (selection.stage) {
+    // A new, independent GM action. Close the relay request immediately and
+    // never let token placement affect the journal creation receipt.
+    void stageEncounter(d, selection, created, () => referencesCurrent(d, selection), escape)
+      .then(notifyStage);
   }
   return result("created");
 }
