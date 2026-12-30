@@ -474,8 +474,14 @@ def scene_png(text):
             all(1 <= int.from_bytes(data[i:i + 4], "big") <= 2048 for i in (16, 20)))
 
 
-def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False, book_pages=False):
+def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False,
+                   book_pages=False, categories=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
+    if type(doc) is dict and "category" in doc:
+        if not (categories and pack is None and doc.get("kind") == "journal" and
+                "subtype" not in doc and valid_text(doc["category"], 160)):
+            return False
+        keys.add("category")
     if type(doc) is dict and "subtype" in doc:
         keys.add("subtype")
         if (doc.get("kind") != "journal" or doc.get("managed") or doc.get("secret") or
@@ -561,7 +567,7 @@ def valid_delta(data, request, gm):
             type(data["remove"]) is not list or type(data["upsert"]) is not list or
             len(data["remove"]) + len(data["upsert"]) > 10000 or
             not all(valid_uuid(key) for key in data["remove"]) or
-            not all(valid_document(d, gm) for d in data["upsert"])):
+            not all(valid_document(d, gm, categories=request.get("directoryCursor")) for d in data["upsert"])):
         return False
     keys = data["remove"] + [d["uuid"] for d in data["upsert"]]
     return len(set(keys)) == len(keys)
@@ -604,6 +610,7 @@ def valid_response(data, request, world, user, gm, sync=False):
         return (set(data) == {"op", "doc"} and data["op"] == "read" and
                 valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None,
                                layout=bool(request.get("layout") and not request.get("snapshot")),
+                               categories=request.get("directoryCursor") and not request.get("snapshot"),
                                levels=request.get("levels", False), book_pages=request.get("bookPages", False)) and
                 ("page" not in request or data["doc"].get("page") == request["page"]) and
                 ("page" not in data["doc"] or data["doc"]["page"] == request.get("page", 1)) and
@@ -634,7 +641,25 @@ def valid_response(data, request, world, user, gm, sync=False):
             type(data["players"]) is list and len(data["players"]) <= 256 and (gm or not data["players"]) and
             all(type(p) is dict and set(p) == {"id", "name"} and valid_id(p["id"]) and
                 valid_text(p["name"]) for p in data["players"]) and
-            type(data["docs"]) is list and len(data["docs"]) <= 10000 and all(valid_document(d, gm) for d in data["docs"]))
+            type(data["docs"]) is list and len(data["docs"]) <= 10000 and all(valid_document(d, gm, categories=request.get("directoryCursor")) for d in data["docs"]))
+
+
+def browser_blocks(blocks, listed):
+    """Project validated inert styles and exact links to the current browser page only."""
+    def runs(values):
+        return [{key: value for key, value in run.items() if key not in ("href", "link") and
+                 (key != "uuid" or value in listed)} for run in values]
+
+    result = []
+    for block in blocks:
+        if block["kind"] == "table":
+            rows = [[dict(cell, runs=runs(cell["runs"])) for cell in row] for row in block["rows"]]
+            result.append(dict(block, rows=rows))
+        elif "runs" in block:
+            result.append(dict(block, runs=runs(block["runs"])))
+        else:
+            result.append(block)
+    return result
 
 
 class Library:
@@ -648,7 +673,7 @@ class Library:
         self.sync = False
         self.current = None
         self.reader = None
-        self.browser = self.wizard = False
+        self.browser = self.wizard = self.directory = False
         self.listed = {}
         self.session = None
         self.pending = None
@@ -676,7 +701,7 @@ class Library:
             self.snapshots.abandon_delta(self.grant)
         if self.timer:
             self.timer.cancel()
-        self.browser = self.wizard = False
+        self.browser = self.wizard = self.directory = False
         self.listed.clear()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
@@ -691,7 +716,8 @@ class Library:
             self.listed.clear()
             return {"op": "invalidate"}
         if data["op"] == "list":
-            docs = [{k: d[k] for k in ("uuid", "name", "parent", "kind")}
+            fields = ("uuid", "name", "parent", "kind", "category") if self.directory else ("uuid", "name", "parent", "kind")
+            docs = [{k: d[k] for k in fields if k in d}
                     for d in data["docs"] if d["kind"] in ("actor", "journal", "item")]
             self.listed = {d["uuid"]: d["revision"] for d in data["docs"] if d["kind"] in ("actor", "journal", "item")}
             return {"op": "list", "docs": docs, "truncated": data["truncated"],
@@ -699,8 +725,14 @@ class Library:
         if data["op"] == "read":
             doc = data["doc"]
             if self.listed.get(doc["uuid"]) == doc["revision"]:
-                return {"op": "read", "doc": {k: doc[k] for k in
-                        ("uuid", "kind", "name", "parent", "text", "details") if k in doc}}
+                fields = ("uuid", "kind", "name", "parent", "text", "details")
+                body = {k: doc[k] for k in fields if k in doc}
+                if self.directory:
+                    if "category" in doc:
+                        body["category"] = doc["category"]
+                    if "blocks" in doc:
+                        body["blocks"] = browser_blocks(doc["blocks"], self.listed)
+                return {"op": "read", "doc": body}
             self.listed.clear()
             return {"op": "invalidate"}
         if data["op"] == "error":
@@ -928,7 +960,7 @@ class Library:
                     15, lambda: asyncio.create_task(ws.close(code=1008)))
                 await asyncio.wait_for(ws.send_json({"op": "ready"}), 3)
             elif browser:
-                await asyncio.wait_for(ws.send_json({"ready": True, "protocol": 2}), 3)
+                await asyncio.wait_for(ws.send_json({"ready": True, "protocol": 2, "directory": 1}), 3)
             async for frame in ws:
                 if (self.reader is not ws or self.module.closed or self.pending or
                         frame.type != aiohttp.WSMsgType.TEXT):
@@ -942,6 +974,10 @@ class Library:
                 elif browser:
                     if not current():
                         break
+                    if (type(request) is dict and type(request.get("cursor")) is int and
+                            request == {"op": "list", "cursor": 1}):
+                        self.directory = directory = True
+                        request = {"op": "list"}
                     if (not valid_request(request, directory=directory) or request["op"] not in ("list", "read") or
                             request["op"] == "read" and request["uuid"] not in self.listed):
                         await self.forward({"op": "error", "code": "denied"})
@@ -974,7 +1010,7 @@ class Library:
                 self.timer = asyncio.get_running_loop().call_later(
                     120, lambda: asyncio.create_task(ws.close(code=1008)))
                 envelope = {"library": 2, "session": self.session, "request": request}
-                if allow_cursor and request["op"] in ("list", "sync", "pack"):
+                if allow_cursor and request["op"] in ("list", "sync", "pack", "read"):
                     self.pending["directoryCursor"] = True
                     envelope["directoryCursor"] = 1
                     if "cursor" in request:
@@ -1489,10 +1525,6 @@ class Relay:
                 auth = json.loads(frame)
             finally:
                 self.pending -= 1
-            directory = (request.path == "/v2/browser-library" and type(auth) is dict and
-                         type(auth.get("cursor")) is int and auth.get("cursor") == 1)
-            if directory:
-                del auth["cursor"]
             if (type(auth) is not dict or set(auth) != {"world", "token"}
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):
@@ -1509,7 +1541,7 @@ class Relay:
                     except web.HTTPException:
                         return False
 
-                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard, directory=directory)
+                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard)
                 return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:

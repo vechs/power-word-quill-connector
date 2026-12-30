@@ -20,6 +20,29 @@ def accepts(doc, gm=False, layout=True, snapshot=False):
 
 
 class TestDetails(unittest.IsolatedAsyncioTestCase):
+    def test_browser_rich_text_keeps_only_current_authorised_links_and_inert_styles(self):
+        bridge = Library("world", Mock(), "reader", False, "b" * 64)
+        doc = dict(BASE, kind="journal", uuid="JournalEntry.log.JournalEntryPage.page", category="Places")
+        request = {"op": "read", "uuid": doc["uuid"]}
+        doc["blocks"] = [
+            {"kind": "heading", "level": 2, "runs": [{"text": "Quay", "bold": True, "uuid": "Item.key"}]},
+            {"kind": "table", "rows": [[{"runs": [
+                {"text": "Web", "href": "https://example.org/"}, {"text": "Elsewhere", "uuid": "Actor.other"}
+            ]}]]}]
+        reply = {"op": "read", "doc": doc}
+        self.assertFalse(valid_response(reply, request, "world", "reader", False))
+        self.assertTrue(valid_response(reply, dict(request, directoryCursor=True), "world", "reader", False))
+        bridge.listed = {doc["uuid"]: doc["revision"], "Item.key": "d" * 64}
+        self.assertNotIn("blocks", bridge.browser_projection(reply)["doc"])
+        bridge.directory = True
+        projected = bridge.browser_projection(reply)["doc"]
+        self.assertEqual(projected["blocks"][0], doc["blocks"][0])
+        self.assertEqual(projected["blocks"][1]["rows"][0][0]["runs"], [{"text": "Web"}, {"text": "Elsewhere"}])
+        self.assertEqual(projected["category"], "Places")
+        self.assertNotIn("secret", projected)
+        bridge.invalidated = True
+        self.assertEqual(bridge.browser_projection(reply), {"op": "invalidate"})
+
     def test_cursor_must_be_negotiated_and_bound_to_a_live_directory(self):
         cursor = "b" * 64
         request = {"op": "pack", "pack": "atlas.books", "cursor": cursor}

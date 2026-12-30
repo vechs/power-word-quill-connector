@@ -386,16 +386,16 @@ class Session(RelayFixture):
         publisher = await self.connect(await self.ticket("player", "a", ONE))
         await publisher.receive_json(timeout=2)
         await publisher.send_json({"library": 2, "enable": True})
-        auth = {"world": "game", "token": ONE, "cursor": 1}
+        auth = {"world": "game", "token": ONE}
         async with self.client.ws_connect("/v2/browser-library", origin=PORTAL) as viewer:
             await viewer.send_json(auth)
-            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2, "directory": 1})
             token = "e" * 64
             for i in range(2):
                 request = {"op": "list"}
                 if i:
                     request["cursor"] = token
-                await viewer.send_json(request)
+                await viewer.send_json(request if i else dict(request, cursor=1))
                 packet = await publisher.receive_json(timeout=2)
                 self.assertEqual(packet["directoryCursor"], 1)
                 self.assertEqual(packet["request"], request)
@@ -434,7 +434,7 @@ class Session(RelayFixture):
                 self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
         async with self.client.ws_connect(route, origin=PORTAL) as viewer:
             await viewer.send_json(auth)
-            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2})
+            self.assertEqual(await viewer.receive_json(timeout=2), {"ready": True, "protocol": 2, "directory": 1})
             await self.library(ONE, 409)
             read = {"op": "read", "uuid": "Actor.robin"}
             for denied in [read, {"op": "publish"}, {"op": "snapshot"}, {"op": "pack"}]:

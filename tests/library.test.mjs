@@ -806,3 +806,24 @@ test("moving a pin between permitted levels while rendering invalidates the sele
   const result = await run({op:"read",uuid:scene.uuid,level:"deck"}, 1, {layout:1,levels:1});
   assert.deepEqual(result, {op:"error",code:"denied"});
 });
+
+test("negotiated world categories require a readable page and fresh visible parent category", async () => {
+  const { run, journal, page } = fixture();
+  const category = { id:"port", parent:journal, name:"Harbour", visible:true };
+  journal.categories = Object.assign([category], {get:id => category.id === id ? category : undefined});
+  page.category = "port";
+  const request = {op:"read",uuid:page.uuid}, caps = {directoryCursor:1};
+  assert.equal((await run(request)).doc.category, undefined);
+  assert.equal((await run(request, 1, caps)).doc.category, category.name);
+  const listing = await run({op:"list"}, 1, caps);
+  assert.equal(listing.docs.find(row => row.uuid === page.uuid).category, category.name);
+  const stale = run(request,1,caps);
+  category.visible = false;
+  assert.equal((await stale).code, "denied");
+  assert.equal((await run(request,1,caps)).doc.category, undefined);
+  category.visible = true;
+  category.name = "@UUID[Actor.hidden]";
+  assert.equal((await run(request,1,caps)).doc.category, undefined);
+  category.name = "Wharf";
+  assert.equal((await run(request,1,{...caps,sync:1,snapshot:1})).doc.category, undefined);
+});

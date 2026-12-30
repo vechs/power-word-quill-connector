@@ -386,6 +386,18 @@ export function journalCoverage() {
   return counts;
 }
 
+// Only native category titles attached to an authorised page are eligible.
+// Never use an arbitrary category ID or expose an empty or hidden category.
+function categoryTitle(page, gm) {
+  const book = page.parent, id = page.category;
+  if (typeof id !== "string" || !ID.test(id)) return;
+  const category = book.categories?.get?.(id);
+  if (!category || category.id !== id || category.parent !== book || category.visible === false ||
+      (!gm && category.visible !== true)) return;
+  const name = label(category.name);
+  return name && !enrich.test(name) ? name : undefined;
+}
+
 function handouts(entry) {
   const { OBSERVER, OWNER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
   return entry?.getFlag?.(MODULE, MARK) === 2 && !enhanced(entry) &&
@@ -643,7 +655,7 @@ async function sceneMap(scene, level) {
   } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
 }
 
-async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, roots = uuid && [rootOf(uuid)] }) {
+async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, categories, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -723,6 +735,10 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
       const record = add(page, "journal", label(entry.name));
       if (record && !roots && !firstPages.has(entry.uuid)) firstPages.set(entry.uuid, page.uuid);
       if (record && subtype !== "native") record.row.subtype = subtype;
+      else if (record && categories) {
+        const category = categoryTitle(page, gm);
+        if (category) record.row.category = category;
+      }
     }
   }
   for (const actor of selected("Actor", game.actors)) {
@@ -811,6 +827,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
         find(game.journal, book.id) !== book || book.uuid !== rootOf(uuid) ||
         readableName(book, gm, "journal") !== row.parent || find(book.pages, doc.id) !== doc ||
         doc.uuid !== uuid || readableName(doc, gm, "journal") !== row.name ||
+        (categories && !row.subtype && categoryTitle(doc, gm) !== row.category) ||
         doc._stats?.modifiedTime !== modified || journalView(gm)(doc) !== (row.subtype ?? "native"))) return fail("denied");
     if (row.kind === "actor" && (find(game.actors, doc.id) !== doc || doc.uuid !== uuid ||
         readableName(doc, gm, "actor") !== row.name || doc._stats?.modifiedTime !== modified ||
@@ -1234,6 +1251,7 @@ export class Library {
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
     const paged = extended && bookPages === 1 && pack && request.op === "read";
     const sceneLevels = extended && this.gm && levels === 1 && reading && request.uuid.startsWith("Scene.");
+    const categories = directoryCursor === 1 && !snapshot && !wizard;
     const scope = pack ? "pack" : "list";
     const directory = directoryCursor === 1 && !snapshot && !wizard &&
       (request.op === "list" || syncing || (pack && request.op === "pack")) ? {} : undefined;
@@ -1265,14 +1283,14 @@ export class Library {
       } else if (request.op === "list" || reading || syncing) {
         if (syncing && this.snapshot && request.since === this.seq) {
           const roots = new Set(Array.from(this.dirty, rootOf));
-          const part = await inspect(this.gm, revision, { roots, opened: this.opened });
+          const part = await inspect(this.gm, revision, { roots, opened: this.opened, categories });
           if (signal.aborted) return;
           if (this.epoch !== epoch) throw Error();
           delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
         }
         response = delta?.response ?? await inspect(this.gm, revision,
           { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended,
-            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory });
+            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory, categories });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;
