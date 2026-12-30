@@ -827,3 +827,57 @@ test("negotiated world categories require a readable page and fresh visible pare
   category.name = "Wharf";
   assert.equal((await run(request,1,{...caps,sync:1,snapshot:1})).doc.category, undefined);
 });
+
+test("only a negotiated live GM image read can generate a bounded same-world PNG", async t => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nRi0AAAAASUVORK5CYII=";
+  const source = "worlds/islands/art/Chart%20A.png";
+  const request = {op:"read",uuid:"JournalEntry.book.JournalEntryPage.page"};
+  const caps = {layout:1,journalPreview:1};
+  const saved = { location:globalThis.location, bitmap:globalThis.createImageBitmap };
+  t.after(() => Object.assign(globalThis, {location:saved.location, createImageBitmap:saved.bitmap}));
+  let count = 0, released = 0, oversized = false, revoke;
+  const player = fixture();
+  Object.assign(player.page, {type:"image", src:source});
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    count++;
+    assert.equal(url.href, "https://example.org/" + source);
+    assert.equal(opts.credentials, "omit");
+    assert.equal(opts.redirect, "error");
+    const bytes = Buffer.from(png, "base64");
+    if (oversized) bytes.writeUInt32BE(65535,16);
+    revoke?.();
+    return new Response(bytes, {headers:{"Content-Type":"image/png"}});
+  });
+  globalThis.location = new URL("https://example.org/game");
+  globalThis.createImageBitmap = async () => ({ width:1, height:1, close:() => released++ });
+  assert.equal((await player.run(request,1,caps)).doc.map, undefined);
+  const { page, run } = fixture(gm);
+  t.mock.method(document,"createElement", tag => {
+    assert.equal(tag,"canvas");
+    return { getContext:() => ({drawImage() {}}), toDataURL:() => "data:image/png;base64," + png };
+  });
+  Object.assign(page, {type:"image",src:source});
+  for (const options of [{layout:1}, {journalPreview:1}, {...caps,snapshot:1,sync:1}]) {
+    assert.equal((await run(request,1,options)).doc.map, undefined);
+  }
+  for (const path of ["https://example.org/file.png", "//remote.example/map.png", "worlds/other/map.png",
+      "worlds/islands/../map.png", "worlds/islands/map.svg", "worlds/islands/%2e%2e/map.png",
+      "worlds/islands/map.png?token=secret", "data:image/png;base64," + png]) {
+    page.src = path;
+    assert.equal((await run(request,1,caps)).doc.map, undefined);
+  }
+  assert.equal(count,0);
+  page.src = source;
+  const result = await run(request,1,caps);
+  assert.equal(result.doc.map, png);
+  assert.equal(released,1);
+  assert.ok(!JSON.stringify(result).includes(source));
+  oversized = true;
+  assert.equal((await run(request,1,caps)).doc.map, undefined);
+  assert.equal(released,1);
+  oversized = false;
+  revoke = () => { page.src = "worlds/islands/other.png"; };
+  assert.equal((await run(request,1,caps)).code,"denied");
+  assert.equal(released,2);
+  assert.equal(count,3);
+});

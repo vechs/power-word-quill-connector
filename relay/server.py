@@ -475,7 +475,7 @@ def scene_png(text):
 
 
 def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False,
-                   book_pages=False, categories=False):
+                   book_pages=False, categories=False, journal_preview=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
     if type(doc) is dict and "category" in doc:
         if not (categories and pack is None and doc.get("kind") == "journal" and
@@ -515,6 +515,11 @@ def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False
                     not all(type(d) is dict and set(d) == {"label", "value"} and
                             valid_text(d["label"], 80) and valid_text(d["value"], 320) for d in details)):
                 return False
+        if type(doc) is dict and doc.get("kind") == "journal" and "map" in doc:
+            if not (journal_preview and gm and layout and pack is None and not doc.get("managed") and
+                    "subtype" not in doc and not doc.get("secret") and scene_png(doc["map"])):
+                return False
+            keys.add("map")
         if type(doc) is dict and doc.get("kind") == "scene":
             if "level" in doc or "levels" in doc:
                 options = doc.get("levels")
@@ -611,6 +616,7 @@ def valid_response(data, request, world, user, gm, sync=False):
                 valid_document(data["doc"], gm, True, sync=sync, pack=match[1] if match else None,
                                layout=bool(request.get("layout") and not request.get("snapshot")),
                                categories=request.get("directoryCursor") and not request.get("snapshot"),
+                               journal_preview=request.get("journalPreview") and not request.get("snapshot"),
                                levels=request.get("levels", False), book_pages=request.get("bookPages", False)) and
                 ("page" not in request or data["doc"].get("page") == request["page"]) and
                 ("page" not in data["doc"] or data["doc"]["page"] == request.get("page", 1)) and
@@ -948,7 +954,7 @@ class Library:
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
-                    book_pages=False, directory=False):
+                    book_pages=False, directory=False, journal_preview=False):
         self.wizard = wizard
         self.browser = browser
         self.sync, self.current = sync, current
@@ -1027,6 +1033,9 @@ class Library:
                     if layout and not snapshot:
                         envelope["layout"] = 1
                         self.pending["layout"] = True
+                        if journal_preview and self.gm and not browser and valid_uuid(request["uuid"], "journal"):
+                            self.pending["journalPreview"] = True
+                            envelope["journalPreview"] = 1
                         if allow_pages and pack_uuid(request["uuid"], "journal"):
                             envelope["bookPages"] = 1
                             self.pending["bookPages"] = True
@@ -1496,7 +1505,8 @@ class Relay:
                                    request.headers.getall("X-PWQ-Documents", []) == ["1"],
                                    request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"],
                                    book_pages=request.headers.getall("X-PWQ-Book-Pages", []) == ["1"],
-                                   directory=request.headers.getall("X-PWQ-Directory-Cursor", []) == ["1"])
+                                   directory=request.headers.getall("X-PWQ-Directory-Cursor", []) == ["1"],
+                                   journal_preview=request.headers.getall("X-PWQ-Journal-Preview", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
         finally:

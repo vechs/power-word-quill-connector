@@ -304,8 +304,8 @@ function nativeBook(entry) {
     !flags.type && !flags.subtype && !flags["sheet-settings"];
 }
 
-// Never fetch a media asset or relay its location, caption, alternate text
-// or unrelated rich text. These references are placeholders, including in packs.
+// Never relay a media location, caption or unrelated rich text. References
+// are inert, including in packs. A separate GM-only read can request artwork.
 export function readPage(page, gm, rich, resolve) {
   if (page.type === "text" || !MEDIA.has(page.type)) {
     return journalBody(page.text?.content, gm, rich, resolve, page);
@@ -637,6 +637,76 @@ export function actorDetails(actor) {
 
 // Render only the requested background. Do not change the viewed level on
 // the canvas. No player receives artwork, even with access to a scene.
+function thumbnailPng(uri) {
+  const prefix = "data:image/png;base64,";
+  if (!uri?.startsWith(prefix)) return;
+  const png = uri.slice(prefix.length);
+  if (png.length <= 699052 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(png) && atob(png).length <= 524288) return png;
+}
+
+// A fixed world asset root only. No external hosts, credentials, redirects,
+// opaque routes, query strings, data URLs, SVG, embedded HTML or arbitrary files.
+function worldImagePath(src) {
+  if (typeof src !== "string" || src.length > 1024 || !ID.test(game.world.id)) return;
+  const path = src.replace(/^\//, "");
+  if (!path.startsWith("worlds/" + game.world.id + "/") || !/\.png$/i.test(path) ||
+      !path.split("/").every(part => /^[a-zA-Z0-9_-](?:[a-zA-Z0-9_. -]|%20)*$/.test(part))) return;
+  const route = foundry.utils?.getRoute?.(path) ?? "/" + path;
+  const url = new URL(route, location.origin);
+  if (url.origin === location.origin && !url.username && !url.password && !url.hash && !url.search &&
+      url.pathname.endsWith("/" + path.replaceAll(" ", "%20"))) return url;
+}
+
+async function journalMap(src, signal) {
+  try {
+    const url = worldImagePath(src);
+    if (!url || !fullGM()) return;
+    const response = await fetch(url, {
+      mode:"same-origin", credentials:"omit", referrerPolicy:"no-referrer", redirect:"error",
+      cache:"no-store", signal:AbortSignal.any([signal, AbortSignal.timeout(5000)])
+    });
+    const max = 8 * 1024 * 1024;
+    if (!response.ok || response.headers.get("Content-Type")?.split(";")[0] !== "image/png" ||
+        Number(response.headers.get("Content-Length")) > max) {
+      await response.body?.cancel();
+      return;
+    }
+    const chunks = [];
+    let bytes = 0;
+    const reader = response.body.getReader();
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > max || chunks.length >= 2048) {
+        await reader.cancel();
+        return;
+      }
+      chunks.push(value);
+    }
+    if (signal.aborted || !fullGM() || bytes < 33) return;
+    const blob = new Blob(chunks, {type:"image/png"});
+    const header = new DataView(await blob.slice(0, 24).arrayBuffer());
+    if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+        header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return;
+    const width = header.getUint32(16), height = header.getUint32(20);
+    if (!width || !height || width > 4096 || height > 4096 || width * height > 8388608) return;
+    const bitmap = await createImageBitmap(blob);
+    try {
+      if (bitmap.width !== width || bitmap.height !== height || signal.aborted || !fullGM()) return;
+      const canvas = document.createElement("canvas");
+      for (const bound of [1024, 340]) {
+        const scale = Math.min(1, bound / Math.max(width, height));
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const png = thumbnailPng(canvas.toDataURL("image/png"));
+        if (png) return png;
+      }
+    } finally { bitmap.close(); }
+  } catch { /* Unsupported or unavailable artwork leaves the reference usable. */ }
+}
+
 async function sceneMap(scene, level) {
   const { sceneWidth: w, sceneHeight: h } = scene.dimensions ?? {};
   if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1 || !scene.createThumbnail) return;
@@ -647,15 +717,14 @@ async function sceneMap(scene, level) {
       const scale = Math.min(1, bound / Math.max(w, h));
       const { thumb } = await scene.createThumbnail({ format: "image/png", ...(level ? { level } : {}),
         width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
-      const prefix = "data:image/png;base64,";
-      if (!thumb?.startsWith(prefix)) return;
-      const png = thumb.slice(prefix.length);
-      if (png.length <= 699052 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(png) && atob(png).length <= 524288) return png;
+      if (!thumb?.startsWith("data:image/png;base64,")) return;
+      const png = thumbnailPng(thumb);
+      if (png) return png;
     }
   } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
 }
 
-async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, categories, roots = uuid && [rootOf(uuid)] }) {
+async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, categories, previewSignal, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -780,6 +849,12 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     if (row.kind === "journal") body = readPage(doc, gm && !snapshot && !row.subtype, rich, links);
     else if (rich && known) body = itemBody(doc, links);
     else body = { text: pins ? "" : row.links.map(id => rows.get(id).row.name).join("\n"), secret: "" };
+    const image = previewSignal && gm && layout && !snapshot && row.kind === "journal" &&
+      !row.subtype && doc.type === "image" ? doc.src : undefined;
+    if (image) {
+      const png = await journalMap(image, previewSignal);
+      if (png) body.map = png;
+    }
     if (layout && row.kind === "actor" && (gm || (row.access === "owner" && ownsActor(doc)))) {
       body.details = actorDetails(doc);
     }
@@ -827,6 +902,7 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
         find(game.journal, book.id) !== book || book.uuid !== rootOf(uuid) ||
         readableName(book, gm, "journal") !== row.parent || find(book.pages, doc.id) !== doc ||
         doc.uuid !== uuid || readableName(doc, gm, "journal") !== row.name ||
+        (image && (doc.type !== "image" || doc.src !== image || !fullGM())) ||
         (categories && !row.subtype && categoryTitle(doc, gm) !== row.category) ||
         doc._stats?.modifiedTime !== modified || journalView(gm)(doc) !== (row.subtype ?? "native"))) return fail("denied");
     if (row.kind === "actor" && (find(game.actors, doc.id) !== doc || doc.uuid !== uuid ||
@@ -1215,7 +1291,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages, directoryCursor }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages, directoryCursor, journalPreview }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -1290,7 +1366,8 @@ export class Library {
         }
         response = delta?.response ?? await inspect(this.gm, revision,
           { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended,
-            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory, categories });
+            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory, categories,
+            previewSignal:journalPreview === 1 ? signal : undefined });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {
           response.seq = this.seq + 1;

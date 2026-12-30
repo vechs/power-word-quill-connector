@@ -91,6 +91,21 @@ class TestDetails(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(valid(dict(second, page=1)))
         self.assertFalse(valid(second))
 
+    def test_journal_preview_is_only_for_negotiated_active_gm_world_reads(self):
+        doc = dict(BASE, kind="journal", uuid="JournalEntry.log.JournalEntryPage.chart", map=PNG)
+        request = {"op": "read", "uuid": doc["uuid"], "journalPreview": True, "layout": True}
+
+        def valid(body, gm=True, **options):
+            return valid_response({"op": "read", "doc": body}, dict(request, **options), "world", "gm", gm, True)
+
+        self.assertTrue(valid(doc))
+        self.assertFalse(valid(doc, gm=False))
+        for changes in (dict(snapshot=True), dict(layout=False), dict(journalPreview=False)):
+            self.assertFalse(valid(doc, **changes))
+        for changes in (dict(map="https://example.org/"), dict(secret="private"),
+                        dict(managed=True), dict(subtype="place")):
+            self.assertFalse(valid(dict(doc, **changes)))
+
     def test_scene_image_is_bounded_live_and_gm_only(self):
         scene = dict(BASE, kind="scene", uuid="Scene.port", pins=[], map=PNG)
         self.assertTrue(accepts(scene, gm=True))

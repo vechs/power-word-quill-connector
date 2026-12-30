@@ -123,7 +123,7 @@ relay.example.org {
 }
 ```
 
-Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization`, `Origin`, `X-Call-Notes-Protocol`, `X-PWQ-Library` and `X-PWQ-Offline`, forward `/v1/*`, `/v2/library`, `/v2/browser-library` and `/v2/browser-wizard` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
+Any proxy supporting WebSocket upgrades can serve this endpoint. Preserve `Authorization`, `Origin`, `X-Call-Notes-Protocol` and the `X-PWQ-*` capability headers, forward `/v1/*`, `/v2/library`, `/v2/browser-library` and `/v2/browser-wizard` after stripping any external path prefix and keep this API separate from interactive browser login. Avoid logging headers, request bodies and WebSocket data. Set appropriate request and connection limits.
 
 For **direct TLS**, configure a trusted chain and key together. Paths are absolute or relative to `config.yaml`. Mount both files read-only when using a container, readable by the service user. Bind or publish the chosen port on the intended interface. Incomplete or unreadable certificate settings prevent startup.
 
@@ -215,7 +215,7 @@ For **Power Word Quill 0.6.2**, update the module and relay to **v0.2.8** and re
 
 The paired browser checks [Foundry permissions](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntryPage.html#testuserpermission) on each list and read. Players need persistent Observer access or better, including on parent documents. Temporary reveals, hidden sections, map images, raw sheets, other characters’ statistics and roll expressions stay out of player responses. The active full GM can read secret sections separately. Use a trusted relay and browser profile.
 
-Authorised native image, video and PDF pages in mixed books appear as placeholders. View the media in Foundry. The connector never fetches these assets or sends their paths. Ordinary native pages in Monk’s Adventure Books follow the same checks.
+Authorised native image, video and PDF pages appear as references. View the originals in Foundry. The connector never sends media paths, captions or original bytes. Ordinary native pages in Monk’s Adventure Books follow the same checks.
 
 Visible text pages follow v14 category and page order, with uncategorised pages last. The connector accepts explicit inherited ownership only with a permanent parent grant and live permission checks. Temporary reveals remain excluded. Category changes, page insertion and reordering refresh the directory because the incremental protocol has no insertion positions.
 
@@ -228,6 +228,8 @@ The library sends one initial directory and batches changes while connected. Ord
 In **Compendiums**, choose a visible journal, item or actor pack. Ordinary browsing loads the index and the selected document. PWQ can reuse a local index after the browser checks current access and confirms the same revision. While that index remains current, selecting another record reuses Foundry’s indexed fields. The browser still checks access and fetches the selected document each time. Entries are read-only. Journal entries combine accessible pages, actor summaries list visible inventory and unidentified items stay hidden.
 
 For **Save offline** or **Sync offline**, the operator must explicitly [enable snapshot storage](SNAPSHOTS.md). Automatic sync covers eligible world journals, actors and items. Include packs individually with **Sync this pack offline**. Live access and offline reading are separate. A disconnected relay cannot observe permission changes until the next live check. Keep lifetimes short and revoke stored copies before withdrawing access.
+
+The active GM can request a live world journal image preview with `X-PWQ-Documents: 1` and `X-PWQ-Journal-Preview: 1` on desktop. Only same-origin PNG files under `worlds/<current-world>/` with simple paths are eligible. The Foundry tab loads without credentials or redirects, limits input to 8 MiB and 8 megapixels, then rasterises a fresh thumbnail up to 1,024 pixels on its longest side and 512 KiB. Inaccessible, unsupported or larger media retains the reference. Player views, browser libraries, compendiums and snapshots never receive these previews.
 
 For missing pages, use **Configure relay → Check journal visibility** in the signed-in Foundry browser. Expand it again to recount eligible world journals, text pages, media references and enhanced descriptions. Check permanent Observer access on the parent and page, supported page types and visible description settings. This local check skips compendiums, never lists inaccessible pages and sends no diagnostics to the relay.
 
