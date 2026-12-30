@@ -56,3 +56,7 @@ Keep directory continuations live, negotiated, bounded, single-use and scoped to
 Keep PF2e treasure, action and encounter link choices local to the GM review. Require a second exact approval and recheck the same eligible world actors, levels, names and grants before creating one private document. Never infer identities from names, accept user-supplied enrichers or create combatants. Exercise `node --test tests/wizard.test.mjs` before manual disposable world acceptance.
 
 Keep browser authentication exactly `{world,token}`. Advertise `directory:1` in the player library ready response. Gate rich browser reads on a client list with `cursor:1`. Only project inert styles and links to the current grant, including in table cells. Never forward href targets, hidden UUIDs or unvalidated blocks.
+
+## Owlbear Rodeo
+
+Keep the [Owlbear selection extension](owlbear/README.md) separate from the Foundry packages and relay. Use a pinned local SDK bundle. Export only visible, unattached plain character labels via explicit GM preview and copy. Recheck role, scene, selection and content before clipboard writes. Keep the clipboard write-only and the payload free of IDs, private asset names, metadata and URLs. Run `npm ci --ignore-scripts` and `npm test` inside `owlbear/`. Ship the generated third-party notices with every bundle. Never publish it as part of the Foundry module.

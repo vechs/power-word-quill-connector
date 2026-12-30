@@ -8,6 +8,8 @@
 https://github.com/vechs/power-word-quill-connector/releases/latest/download/module.json
 ```
 
+Using a different VTT? The separate [Owlbear Rodeo extension](owlbear/README.md) lets a GM copy a reviewed selection of character labels into PWQ. It has its own build and requires no Foundry relay.
+
 ## Configure the relay
 
 From this repository or the extracted relay archive, create a private configuration file on first setup.
