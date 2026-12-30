@@ -11,15 +11,28 @@ import package
 
 
 class Package(unittest.TestCase):
-    def test_github_release(self):
+    def test_invalid_github_tag(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            version = json.loads((package.ROOT / "module/module.json").read_bytes())["version"]
-            tag = f"v{version}"
-            for invalid in ["v0.0.0-invalid", version, tag + ".1", tag + "-beta"]:
-                with self.assertRaises(ValueError):
+            for invalid in ["", "v", "vv1.2.3", "1.2", "1.2.3.4", "v1.2.3-beta", "01.2.3", "../1.2.3"]:
+                with self.subTest(tag=invalid), self.assertRaises(ValueError):
                     package.build(root, github_tag=invalid)
-            self.assertFalse((root / "module-release").exists())
+            with self.assertRaises(ValueError):
+                package.build(root, "https://example.org", github_tag="1.2.3")
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_github_release(self):
+        source = package.ROOT / "module/module.json"
+        original = source.read_bytes()
+        version = "12.34.56"
+        for tag in (version, f"v{version}"):
+            with self.subTest(tag=tag):
+                self.check_github_release(version, tag)
+                self.assertEqual(source.read_bytes(), original)
+
+    def check_github_release(self, version, tag):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
             package.build(root, github_tag=tag)
             release = root / "module-release"
             data = (release / "module.json").read_bytes()

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SCRIPTS = ("main.mjs", "events.mjs", "library.mjs", "packs.mjs", "wizard.mjs")
 RELAY = ("README.md", "SNAPSHOTS.md", "relay/config.example.yaml", "relay/requirements.txt",
          "relay/snapshots.py", "relay/compose.snapshots.yaml", "tests/test_snapshots.py",
@@ -37,13 +38,15 @@ def build(output, base=None, *, github_tag=None):
     source = (ROOT / "module/module.json").read_bytes()
     metadata = json.loads(source)
     module_id = metadata["id"]
-    version = metadata["version"]
-    if module_id != "power-word-quill-connector" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Check module ID and release version.")
     if github_tag is not None:
-        if base is not None or github_tag != f"v{version}":
-            raise ValueError(f"Expected GitHub release tag v{version} for module/module.json.")
+        if base is not None:
+            raise ValueError("Choose either GitHub Releases or a self-hosted directory.")
+        # Only the URL installer is published. Keep the original tag spelling in its URL.
+        metadata["version"] = github_tag.removeprefix("v")
         base = f"{metadata['url']}/releases/download/{github_tag}"
+    version = metadata["version"]
+    if module_id != "power-word-quill-connector" or not VERSION.fullmatch(version):
+        raise ValueError("Check module ID and version X.Y.Z (optional v on GitHub tags).")
     module_archive(output / f"{module_id}.zip", source, module_id + "/")
     with ZipFile(output / "call-notes-relay.zip", "w", ZIP_DEFLATED) as relay:
         for name in RELAY:
@@ -69,6 +72,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--module-base-url", type=public_base, help="HTTPS directory for self-hosting the module")
-    target.add_argument("--github-tag", help="Build the GitHub Releases assets for a matching vX.Y.Z tag")
+    target.add_argument("--github-tag", help="Stamp GitHub Releases assets from an X.Y.Z or vX.Y.Z tag")
     args = parser.parse_args()
     build(ROOT, args.module_base_url, github_tag=args.github_tag)

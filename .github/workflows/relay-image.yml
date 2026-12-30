@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
     paths:
       - 'module/**'
       - 'package.py'
@@ -39,10 +39,13 @@ jobs:
       - run: node --test tests/*.test.mjs
       - run: python3 relay/test_server.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
-      - name: Validate tag and stable manifest before publishing either artifact
+      - name: Stamp and verify the installer before publishing either artifact
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           python3 package.py --github-tag "$GITHUB_REF_NAME"
+          version=${GITHUB_REF_NAME#v}
+          test "$(jq -r '.version' module-release/module.json)" = "$version"
+          unzip -p "module-release/power-word-quill-connector-$version.zip" module.json | cmp - module-release/module.json
           manifest=$(jq -r '.manifest' module-release/module.json)
           test "$manifest" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/module.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

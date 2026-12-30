@@ -41,7 +41,7 @@ worlds:
 The [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) tests the runtime image and publishes `ghcr.io/vechs/call-notes-relay` for Linux AMD64 and ARM64. Native runners test each architecture before the workflow publishes the shared image tags. Docker and Podman select the matching platform automatically, including on Oracle Ampere instances. The image contains the relay and its dependencies. Supply the private configuration at runtime.
 
 - Changes to the module, relay, packaging, tests or workflows on `main` publish `latest` after all required checks pass. To rebuild manually, run **Actions → PW: Quill (Connector and Relay) → Run workflow** on `main`.
-- A Git tag such as `v0.2.8` publishes the corresponding image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
+- A Git tag in either `X.Y.Z` or `vX.Y.Z` form publishes the exact same image tag and leaves `latest` unchanged. The tag job reuses the two-platform `sha-<full Git commit ID>` image when available. Uploads retry twice on failure. For a fixed deployment use the multi-platform image digest. The older `v0.2.1` tag is AMD64-only.
 - Pull requests run the tests without publishing. Only the publishing job has `packages: write`. It uses the repository's automatic `GITHUB_TOKEN`.
 
 [GitHub defaults new packages to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). To allow anonymous pulls, the owner can change the **package** visibility to public. For private pulls use `podman login ghcr.io` or `docker login ghcr.io` with a GitHub username and a classic personal access token with `read:packages` and access to the package. Keep registry credentials out of the relay config and Compose files.
@@ -142,15 +142,14 @@ If you installed the old `0.1` release manually, install once using the GitHub U
 
 ### Publish a new version
 
-1. Increase `version` in `module/module.json` and push the tested commit to `main`. Wait for the [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) to pass and publish the branch image.
-2. Tag that exact commit with the matching `vX.Y.Z` and push the tag. The tag run rechecks the module, packaging, TLS relay, connector-to-relay integration and both native Linux images. A failed check blocks both publishers.
+1. Push the tested commit to `main`. GitHub releases take their version from the Git tag. The checked-in `module/module.json` version is for manual and self-hosted packages. Wait for the [connector and relay workflow](https://github.com/vechs/power-word-quill-connector/actions/workflows/relay-image.yml) to pass and publish the branch image.
+2. Tag that exact commit with a newer version using either `X.Y.Z` or `vX.Y.Z` and push just one spelling. For example, run `git tag 0.2.9 <tested-commit>` and `git push origin refs/tags/0.2.9`. The tag run rechecks the module, packaging, TLS relay, connector-to-relay integration and both native Linux images. A failed check blocks both publishers.
 3. The workflow checks the tag and manifest, publishes the versioned AMD64 and ARM64 relay image and verifies the registry index. Only then can it promote the tested `module.json` and `power-word-quill-connector-X.Y.Z.zip` together on GitHub. The stable installer follows the latest release. Keep unrelated releases out of Latest.
 
-To inspect the installer locally, derive the tag from the checked-out source.
+To inspect the installer locally, supply the intended tag. Packaging writes the numeric version into both the public and embedded manifests and keeps the original tag in the download URL. The source manifest stays unchanged.
 
 ```sh
-version=$(python3 -c 'import json; print(json.load(open("module/module.json"))["version"])')
-python3 package.py --github-tag "v$version"
+python3 package.py --github-tag 0.2.9
 ```
 
 Only `module-release/module.json` and the matching `power-word-quill-connector-X.Y.Z.zip` are release assets. Older versioned ZIPs can remain in the output directory. The stable manifest changes when a GitHub Release becomes Latest. The GitHub-generated source archives are unsuitable for Foundry installation.
