@@ -326,6 +326,8 @@ Open the PF2e world in Foundry as the active full GM. Enable **Allow desktop lib
 
 Review each proposal in Foundry. **Reject** is the default and the dialog expires after 90 seconds. **Create** makes a new GM-only equipment item, NPC with one melee strike, or encounter journal with a roster and XP total. A creature name alone cannot identify an actor, so encounters leave tokens and combat unchanged. A lost confirmation may mean the document was created. Check Foundry before trying again.
 
+PF2e proposals can carry a treasure designation or up to three plain-text creature actions. Each action has a name, a one-to-three action cost and a description of up to 500 characters. Read the whole proposal before approval. Update the relay and module together to accept these optional fields. Ordinary equipment and monsters without extra actions retain the original format.
+
 Experimental local options in the Foundry review support **Treasure**, **Add an action** for a one-, two- or three-action NPC ability and **Stage linked encounter**. The last option appears when every group has an eligible world NPC at the proposed level. Select by exact actor ID from up to 256 matching NPCs per group. Leave every group blank for a plain roster. A second approval shows the exact local additions. The relay receives only the final status. Both reviews must finish within the relay deadline. Changes to the selected actors, active GM or world cancel the proposal. The linked journal is for private preparation. It never starts combat or places tokens. Verify PF2e data preparation in a disposable v14 world before relying on these options.
 
 

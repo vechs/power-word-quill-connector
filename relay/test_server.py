@@ -366,6 +366,20 @@ class Session(RelayFixture):
                     packet = await gm.receive_json(timeout=2)
                 self.assertTrue(packet["close"])
 
+    def test_wizard_action_and_treasure_schema(self):
+        def valid(**draft):
+            return valid_wizard(dict(op="wizard", draft=dict(system="pf2e", name="Lamp", description="", **draft)))
+        item = dict(kind="item", level=1, price_gp=3, bulk="L", rarity="common")
+        self.assertTrue(valid(**item, item_type="treasure"))
+        self.assertFalse(valid(**item, item_type="weapon"))
+        monster = dict(kind="monster", level=1, hp=10, ac=12, speed=20, attack=4, perception=3,
+                       fortitude=3, reflex=2, will=1, strike="Bite", damage="1d4", damage_type="piercing")
+        action = dict(name="Dazzle", cost=2, description="Flash")
+        self.assertTrue(valid(**monster, actions=[action] * 3))
+        for bad in ([], None, [action]*4, [dict(action, cost=True)], [dict(action, flags={})],
+                    [dict(action, description="@UUID[Actor.X]")], [dict(action, description="x"*501)]):
+            self.assertFalse(valid(**monster, actions=bad))
+
     def test_wizard_accepts_only_bounded_pf2e_records(self):
         shared = {"name": "Crab", "description": "Hides\non the rocks.", "system": "pf2e"}
         npc = dict(shared, kind="monster", level=-1, hp=10, ac=13, attack=4, speed=20,

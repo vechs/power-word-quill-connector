@@ -17,13 +17,26 @@ function plain(text, description = false) {
 function valid(d) {
   if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true)) return false;
   if (d.kind === "item") {
-    return exact(d, [...common, "level", "price_gp", "rarity", "bulk"]) &&
+    const fields = [...common, "level", "price_gp", "rarity", "bulk"];
+    if (Object.hasOwn(d, "item_type")) {
+      if (!["equipment", "treasure"].includes(d.item_type)) return false;
+      fields.push("item_type");
+    }
+    return exact(d, fields) &&
       integer(d.level, 0, 30) && integer(d.price_gp, 0, 1000000) &&
       ["common", "uncommon", "rare", "unique"].includes(d.rarity) &&
       ["0", "L", "1", "2", "3", "4", "5"].includes(d.bulk);
   }
   if (d.kind === "monster") {
-    return exact(d, [...common, ...modifiers, "level", "hp", "ac", "speed", "strike", "damage", "damage_type"]) &&
+    const fields = [...common, ...modifiers, "level", "hp", "ac", "speed", "strike", "damage", "damage_type"];
+    if (Object.hasOwn(d, "actions")) {
+      if (!Array.isArray(d.actions) || !integer(d.actions.length, 1, 3) ||
+          !d.actions.every(a => exact(a, ["name", "cost", "description"]) && plain(a.name) &&
+            integer(a.cost, 1, 3) && plain(a.description, true) && a.description.trim() &&
+            Array.from(a.description).length <= 500)) return false;
+      fields.push("actions");
+    }
+    return exact(d, fields) &&
       integer(d.level, -1, 25) && integer(d.hp, 1, 5000) && integer(d.ac, 1, 80) &&
       integer(d.speed, 0, 200) && modifiers.every(key => integer(d[key], -10, 60)) &&
       plain(d.strike) && typeof d.damage === "string" &&
@@ -44,7 +57,8 @@ function summary(d) {
   if (d.kind === "monster") return [
     "Level " + d.level + " · HP " + d.hp + " · AC " + d.ac + " · Speed " + d.speed + " ft",
     "Fort " + d.fortitude + " · Ref " + d.reflex + " · Will " + d.will + " · Perception " + d.perception,
-    d.strike + " · Attack " + d.attack + " · " + d.damage + " " + d.damage_type
+    d.strike + " · Attack " + d.attack + " · " + d.damage + " " + d.damage_type,
+    ...(d.actions ?? []).map(a => a.name + " · Cost " + a.cost + "\n" + a.description)
   ];
   const prices = [10, 15, 20, 30, 40, 60, 80, 120, 160];
   const total = d.creatures.reduce((xp, c) => xp + prices[c.level - d.party_level + 4] * c.count, 0);
@@ -59,7 +73,9 @@ function documentFor(d, escape) {
   const name = d.name;
   const html = text => "<p>" + escape(text).replaceAll("\n", "<br>") + "</p>";
   if (d.kind === "item") return {
-    type: "Item", label: "PF2e equipment item", data: { name, ownership, type: "equipment", system: {
+    type: "Item", label: d.item_type === "treasure" ? "PF2e treasure" : "PF2e equipment item",
+    data: { name, ownership, type: d.item_type ?? "equipment", system: {
+      ...(d.item_type === "treasure" ? { category: null } : {}),
       description: { value: html(d.description) }, level: { value: d.level },
       traits: { rarity: d.rarity }, quantity: 1, price: { value: { gp: d.price_gp } },
       bulk: { value: d.bulk === "L" ? 0.1 : Number(d.bulk) }
@@ -73,7 +89,10 @@ function documentFor(d, escape) {
       saves: { fortitude: { value: d.fortitude }, reflex: { value: d.reflex }, will: { value: d.will } }
     }, items: [{ name: d.strike, type: "melee", system: {
       bonus: { value: d.attack }, damageRolls: { primary: { damage: d.damage, damageType: d.damage_type } }
-    } }] }
+    } }, ...(d.actions ?? []).map(a => ({ name: a.name, type: "action", system: {
+      actionType: { value: "action" }, actions: { value: a.cost },
+      description: { value: html(a.description) }
+    } }))] }
   };
   // A roster contains names, not authoritative actor IDs. Do not resolve them
   // by name, spawn tokens, alter initiative or activate a combat.
@@ -99,6 +118,7 @@ function candidate(actor, level) {
 }
 
 function localOptions(d, escape) {
+  if (d.item_type === "treasure" || d.actions?.length >= 3) return;
   if (d.kind === "item") return {
     content: '<label>Item type <select name="gear"><option value="equipment">Equipment</option>' +
       '<option value="treasure">Treasure</option></select></label>',

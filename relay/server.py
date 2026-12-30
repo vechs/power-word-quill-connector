@@ -333,13 +333,21 @@ def valid_wizard(request):
             not text(d.get("description"), True)):
         return False
     if d.get("kind") == "item":
-        return (set(d) == common | {"level", "price_gp", "rarity", "bulk"} and
+        return (set(d) - {"item_type"} == common | {"level", "price_gp", "rarity", "bulk"} and
+                d.get("item_type", "equipment") in ("equipment", "treasure") and
                 integer(d["level"], 0, 30) and integer(d["price_gp"], 0, 1000000) and
                 d["rarity"] in ("common", "uncommon", "rare", "unique") and
                 d["bulk"] in ("0", "L", "1", "2", "3", "4", "5"))
     if d.get("kind") == "monster":
         stats = {"fortitude", "reflex", "will", "perception", "attack"}
-        return (set(d) == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
+        if "actions" in d:
+            actions = d["actions"]
+            if not (type(actions) is list and 1 <= len(actions) <= 3 and
+                    all(type(a) is dict and set(a) == {"name", "cost", "description"} and
+                        text(a["name"]) and integer(a["cost"], 1, 3) and text(a["description"], True)
+                        and a["description"].strip() and len(a["description"]) <= 500 for a in actions)):
+                return False
+        return (set(d) - {"actions"} == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
                 integer(d["level"], -1, 25) and integer(d["hp"], 1, 5000) and integer(d["ac"], 1, 80) and
                 integer(d["speed"], 0, 200) and all(integer(d[k], -10, 60) for k in stats) and
                 text(d["strike"]) and type(d["damage"]) is str and
