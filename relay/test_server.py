@@ -381,6 +381,71 @@ class Session(RelayFixture):
                              {"damage": "10d6+101"}, {"hp": True}, {"party_level": 4}, {"creatures": []}]:
                 self.assertFalse(valid_wizard({**request, "draft": {**draft, **override}}))
 
+    async def test_browser_compendium_requires_catalogue_index_revision_and_live_permission(self):
+        await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        await publisher.send_json({"library": 2, "enable": True})
+        async with self.client.ws_connect("/v2/browser-library", origin=PORTAL) as viewer:
+            await viewer.send_json({"world": "game", "token": ONE})
+            self.assertEqual((await viewer.receive_json(timeout=2))["directory"], 1)
+            pack = "module-" + "j" * 110 + "." + "book-" + "p" * 110
+            uuid = "Compendium." + pack + ".JournalEntry.volume"
+            info = {"id": pack, "name": "Atlas", "kind": "journal"}
+            open_pack = {"op": "pack", "pack": pack}
+            read = {"op": "read", "uuid": uuid}
+            row = {"uuid": uuid, "kind": "journal", "name": "Volume", "parent": "Atlas"}
+            document = {**row, "revision": "a" * 64, "access": "observer", "managed": False,
+                        "audience": [], "links": []}
+
+            async def deny(request):
+                await viewer.send_json(request)
+                self.assertEqual(await viewer.receive_json(timeout=2), {"op": "error", "code": "denied"})
+
+            async def forward(request, reply):
+                await viewer.send_json(request)
+                packet = await publisher.receive_json(timeout=2)
+                self.assertEqual(packet["sync"], 1)
+                self.assertEqual(packet["directoryCursor"], 1)
+                self.assertNotIn("journalPreview", packet)
+                if request["op"] == "read":
+                    self.assertEqual(packet["bookPages"], 1)
+                await publisher.send_json({"library": 2, "session": packet["session"],
+                                           "chunk": json.dumps(reply), "last": True})
+                return await viewer.receive_json(timeout=2)
+
+            await deny(open_pack)
+            directory = {"op": "list", "world": "game", "user": "a", "name": "Coast", "gm": False,
+                         "players": [], "docs": [], "packs": [info], "seq": 1, "truncated": False}
+            listing = await forward({"op": "list", "cursor": 1}, directory)
+            self.assertEqual(listing, {"op": "list", "docs": [], "packs": [info], "truncated": False})
+            for bad in (read, dict(open_pack, pack="atlas.other"), dict(open_pack, revision="c"*64),
+                        dict(open_pack, snapshot=True), {"op": "sync", "since": 1}, {"op": "publish"},
+                        {"op": "read", "uuid": "Scene.island"}):
+                await deny(bad)
+            first = {**open_pack, "truncated": True, "next": "d" * 64}
+            reply = await forward(open_pack, {**first, "revision": "c"*64, "unchanged": False, "docs": []})
+            self.assertEqual(reply, {**first, "docs": []})
+            await deny(read)
+            last = dict(open_pack, cursor=first["next"])
+            response = await forward(last, {**last, "revision": "f"*64, "unchanged": False,
+                                            "docs": [document], "truncated": False})
+            self.assertEqual(response, {**last, "docs": [row], "truncated": False})
+            for invalid in (dict(read, page=0), dict(read, page=True), dict(read, page=10001),
+                            dict(read, uuid=uuid+"x"), dict(read, level="private")):
+                await deny(invalid)
+            for number in (1, 3):
+                body = {"page": number, "pageCount": 30, "pageName": "Section", "text": "Harbour",
+                        "blocks": [{"kind": "paragraph", "runs": [{"text": "Welcome"}]}]}
+                detail = {**document, **body, "secret": ""}
+                request = read if number == 1 else dict(read, page=number)
+                projected = await forward(request, {"op": "read", "doc": detail})
+                self.assertEqual(projected, {"op": "read", "doc": {**row, **body}})
+            stale = await forward(read, {"op": "read", "doc": dict(detail, revision="b"*64, page=1)})
+            self.assertEqual(stale, {"op": "invalidate"})
+            await deny(read)
+            await deny(open_pack)
+
     async def test_browser_live_directory_cursor_scopes_reads_to_the_current_page(self):
         await self.roster()
         publisher = await self.connect(await self.ticket("player", "a", ONE))

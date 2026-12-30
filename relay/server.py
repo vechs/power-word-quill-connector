@@ -681,6 +681,7 @@ class Library:
         self.reader = None
         self.browser = self.wizard = self.directory = False
         self.listed = {}
+        self.browser_packs = {}
         self.session = None
         self.pending = None
         self.timer = None
@@ -708,25 +709,52 @@ class Library:
         if self.timer:
             self.timer.cancel()
         self.browser = self.wizard = self.directory = False
-        self.listed.clear()
+        self.clear_browser()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
         self.clear_plan()
         self.invalidated = False
         return ws
 
+    def clear_browser(self):
+        self.listed.clear()
+        self.browser_packs.clear()
+
+    def browser_request(self, request):
+        # A browser never inherits desktop writes, snapshot controls, scene
+        # options, conditional pack checks or sync deltas with its live reads.
+        if not valid_request(request, sync=self.directory, book_pages=self.directory, directory=self.directory):
+            return False
+        if request["op"] == "read":
+            return request["uuid"] in self.listed
+        if request["op"] == "pack":
+            return self.directory and "revision" not in request and request["pack"] in self.browser_packs
+        return request["op"] == "list"
+
     def browser_projection(self, data):
         # Never forward audience, links, identifiers of users, secrets, maps
         # or unreviewed fields. Bind reads to the current authorised directory.
         if self.invalidated or data["op"] == "invalidate":
-            self.listed.clear()
+            self.clear_browser()
             return {"op": "invalidate"}
-        if data["op"] == "list":
+        if data["op"] in ("list", "pack"):
+            extra = {}
+            if data["op"] == "list":
+                self.browser_packs.clear()
+                if self.directory and "packs" in data:
+                    self.browser_packs = {p["id"]: p["kind"] for p in data["packs"]}
+                    extra["packs"] = data["packs"]
+            else:
+                kind = self.browser_packs.get(data["pack"])
+                if not self.directory or not kind or any(d["kind"] != kind for d in data["docs"]):
+                    self.clear_browser()
+                    return {"op": "invalidate"}
+                extra["pack"] = data["pack"]
             fields = ("uuid", "name", "parent", "kind", "category") if self.directory else ("uuid", "name", "parent", "kind")
             docs = [{k: d[k] for k in fields if k in d}
                     for d in data["docs"] if d["kind"] in ("actor", "journal", "item")]
             self.listed = {d["uuid"]: d["revision"] for d in data["docs"] if d["kind"] in ("actor", "journal", "item")}
-            return {"op": "list", "docs": docs, "truncated": data["truncated"],
+            return {"op": data["op"], "docs": docs, "truncated": data["truncated"], **extra,
                     **{k: data[k] for k in ("cursor", "next") if k in data}}
         if data["op"] == "read":
             doc = data["doc"]
@@ -734,14 +762,18 @@ class Library:
                 fields = ("uuid", "kind", "name", "parent", "text", "details")
                 body = {k: doc[k] for k in fields if k in doc}
                 if self.directory:
-                    if "category" in doc:
-                        body["category"] = doc["category"]
+                    for key in ("category", "page", "pageName", "pageCount", "pages"):
+                        if key in doc:
+                            body[key] = doc[key]
                     if "blocks" in doc:
                         body["blocks"] = browser_blocks(doc["blocks"], self.listed)
                 return {"op": "read", "doc": body}
-            self.listed.clear()
+            self.clear_browser()
             return {"op": "invalidate"}
         if data["op"] == "error":
+            if self.directory and data.get("code") in ("denied", "stale"):
+                self.clear_browser()
+                return {"op": "invalidate"}
             return data
         raise ValueError()
 
@@ -932,7 +964,7 @@ class Library:
                 await asyncio.wait_for(reader.send_json({"op": "result", "status": status}), 3)
             await reader.close()
             return
-        if not valid_response(data, self.pending, self.world, self.user, self.gm, self.sync):
+        if not valid_response(data, self.pending, self.world, self.user, self.gm, self.sync or self.directory):
             # Drop the entire projection on a malformed live pack read. A
             # formatting defect in one entry must not kill the event socket.
             if (self.pending["op"] == "read" and pack_uuid(self.pending["uuid"]) and
@@ -984,10 +1016,13 @@ class Library:
                             request == {"op": "list", "cursor": 1}):
                         self.directory = directory = True
                         request = {"op": "list"}
-                    if (not valid_request(request, directory=directory) or request["op"] not in ("list", "read") or
-                            request["op"] == "read" and request["uuid"] not in self.listed):
-                        await self.forward({"op": "error", "code": "denied"})
+                    if not self.browser_request(request):
+                        # Invalid commands disclose nothing and do not affect
+                        # the currently authorised selection.
+                        await asyncio.wait_for(ws.send_json({"op": "error", "code": "denied"}), 5)
                         continue
+                    if request["op"] in ("list", "pack"):
+                        self.listed.clear()
                 snapshot = type(request) is dict and (
                     request.get("op") in ("autosync", "snapshot") or
                     request.get("op") == "pack" and "snapshot" in request)
@@ -998,9 +1033,10 @@ class Library:
                         await self.forward(request)
                         continue
                 allow_levels = self.gm and layout and levels and not snapshot
-                allow_pages = book_pages and self.sync and layout and not snapshot and not browser and not wizard
+                allow_pages = self.directory or (
+                    book_pages and self.sync and layout and not snapshot and not browser and not wizard)
                 allow_cursor = directory and (self.sync or browser) and not snapshot and not wizard
-                if not wizard and not valid_request(request, self.sync, allow_levels, allow_pages, allow_cursor):
+                if not wizard and not valid_request(request, self.sync or self.directory, allow_levels, allow_pages, allow_cursor):
                     await self.forward({"op": "error", "code": "invalid"})
                     continue
                 if request["op"] == "publish" and not self.gm:
@@ -1025,7 +1061,7 @@ class Library:
                     envelope["wizard"] = 1
                 if snapshot:
                     envelope["snapshot"] = 1
-                if self.sync:
+                if self.sync or self.directory:
                     envelope["sync"] = 1
                 if request["op"] == "read":
                     # Older modules ignore the capability and send plain text.
@@ -1523,7 +1559,9 @@ class Relay:
         if self.pending >= 64:
             raise limited(5)
         wizard = request.path == "/v2/browser-wizard"
-        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=32768 if wizard else 256, timeout=2)
+        # A full compendium UUID can exceed the 256-byte authentication cap.
+        limit = 32768 if wizard else 512 if request.path == "/v2/browser-library" else 256
+        ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=limit, timeout=2)
         try:
             self.pending += 1
             try:

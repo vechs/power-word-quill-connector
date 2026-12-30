@@ -545,3 +545,31 @@ test("pack cursors are scoped, single-use and reject a revoked boundary or closi
   library.close();
   assert.deepEqual(await fetch({...req, cursor:check.next}), denied);
 });
+
+test("browser relay negotiation projects the authorised catalogue, indexed pages and no stale grants", async () => {
+  const { add, socket, library } = setup();
+  const { pack, addDoc, list } = add("JournalEntry", "atlas.books", "Atlas");
+  add("Actor", "atlas.private").pack.level = 0;
+  const book = addDoc("volume", "Book");
+  book.pages = Array.from({length: 80}, (_, i) => documentOf(
+    book.uuid + ".JournalEntryPage.p" + i, "Chapter " + i, 2,
+    {parent:book,type:"text",text:{content:"Body"}, visible:i !== 1}
+  ));
+  const fetch = async request => {
+    const chunks = [];
+    socket.send = message => chunks.push(JSON.parse(message).chunk);
+    await library.handle({session:"browser", request, sync:1, directoryCursor:1,
+      ...(request.op === "read" ? {bookPages:1,layout:1,rich:1} : {})});
+    return JSON.parse(chunks.join(""));
+  };
+  assert.deepEqual((await fetch({op:"list"})).packs, [{id:"atlas.books",name:"Atlas",kind:"journal"}]);
+  const index = await fetch(list);
+  const selected = (await fetch({...read(book), page:2})).doc;
+  assert.equal(selected.revision, index.docs[0].revision);
+  assert.equal(selected.pageName, "Chapter 2");
+  assert.equal(selected.pageCount, 79);
+  pack.level = 0;
+  assert.deepEqual(await fetch(read(book)), denied);
+  assert.deepEqual(await fetch(list), denied);
+  assert.deepEqual((await fetch({op:"list"})).packs, []);
+});
