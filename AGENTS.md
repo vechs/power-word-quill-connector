@@ -64,3 +64,5 @@ Keep the [Owlbear selection extension](owlbear/README.md) separate from the Foun
 Keep token placement outside the wizard wire contract. Only a reviewed journal linked to exact world NPCs may offer the active full GM a separate local preview. Require an explicit opt-in, the same visible scene and level, fresh permissions, bounded free squares and a second local approval. Never start combat, replay an uncertain batch or silently remove tokens. Test changes with `node --test tests/staging.test.mjs`. Keep Monk’s encounter and shop descriptions restricted to live active GM reads with a recognised description tab. Project neither stock nor encounters from flags and keep these special sheets out of snapshots.
 
 Keep the opt-in test module under tests/acceptance outside every installer. Exercise both roles with synthetic data and a fresh disposable directory only.
+
+Keep the loopback relay soak and its release gate aligned. Report aggregate timings and process memory only, never payloads or authentication material.

@@ -40,6 +40,7 @@ jobs:
       - run: node tests/bench-books.mjs
       - run: node tests/bench-session.mjs
       - run: python3 relay/test_server.py
+      - run: python3 tests/bench-relay.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Stamp and verify the installer before publishing either artifact
         if: github.event_name == 'push' && github.ref_type == 'tag'

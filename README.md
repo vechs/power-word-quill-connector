@@ -409,3 +409,7 @@ Run `node tests/bench-packs.mjs` to measure a synthetic 10,000-entry index, ten 
 Also exercise a player and a GM library connection independently with recording stopped. Use a synthetic world to verify page grants, temporarily revealed pages, secret sections, unidentified inventory, visible map pins and removal of access while a page is open. Reject a handout, approve a second and check ownership in both tabs. Edit it in Foundry during a third review to verify conflict handling. Confirm that an unrelated page cannot be overwritten.
 
 See [Disposable Foundry v14 acceptance](tests/acceptance/README.md) for the offline checks and optional isolated GM and player verification.
+
+Run `python3 tests/bench-relay.py` for the CI soak or add `--players 4 --cycles 30 --rounds 500` for 120,000 events. Two ephemeral loopback worlds use matching player IDs and separate rotating grants. The benchmark checks event isolation, chunked library replies, invalidation ordering, roster revocation, socket shutdown and refusal of retired credentials. Only the disposable configuration raises handshake limits. A synthetic HTTP responder stands in for Foundry. The separate HTTPS suite covers TLS.
+
+Batch timings include all players and every tenth batch also reads the private directories. Python allocation counts include clients, relay and the last minute of authentication history. Peak RSS is for the combined process. Compare like runtimes and sample sizes. CI fails on incorrect routing or lifecycle behaviour, with no machine-specific time or memory thresholds.

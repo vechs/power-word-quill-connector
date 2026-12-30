@@ -24,6 +24,7 @@ class ReleaseGate(unittest.TestCase):
         commands = {step.get("run") for step in jobs["source"]["steps"] if "if" not in step}
         self.assertIn("node --test tests/*.test.mjs", commands)
         self.assertIn("python3 relay/test_server.py", commands)
+        self.assertIn("python3 tests/bench-relay.py", commands)
         self.assertIn("python3 -m unittest discover -s tests -p 'test_*.py'", commands)
         images = jobs["images"]
         self.assertEqual({(m["arch"], m["runner"]) for m in images["strategy"]["matrix"]["include"]},
