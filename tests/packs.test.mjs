@@ -227,6 +227,33 @@ test("combined journal layouts degrade to complete plain text and exclude secret
   assert.doesNotMatch(doc.text, /Private/);
 });
 
+test("dense books retain page turns when the combined block budget is exceeded", async () => {
+  const { add } = setup();
+  const book = add("JournalEntry", "atlas.books").addDoc("book", "Atlas");
+  book.pages = [3, 1, 2, 4].map(sort => documentOf(
+    book.uuid + ".JournalEntryPage.p" + sort, "Chapter " + sort, 2,
+    { type: "text", sort, visible: sort !== 2, parent: book, text: { content: "Page" } }
+  ));
+  Object.defineProperty(book.pages[2], "sort", { get() { assert.fail("Hidden page inspected"); } });
+  markup(...Array.from({ length: 1024 }, () => element("P", [leaf("Dawn")])));
+  const template = document.createElement;
+  let parsed = 0;
+  document.createElement = tag => { parsed++; return template(tag); };
+  const fetch = async (page, bookPages = true) => (await inspectPack(false,
+    { ...read(book), page }, new Set(), true, () => true, { layout: true, bookPages })).doc;
+  const first = await fetch();
+  assert.equal(parsed, 2, "stop at overflow and reuse the already projected first page");
+  assert.deepEqual([first.page, first.pageName, first.pageCount, first.blocks.length], [1, "Chapter 1", 3, 1024]);
+  assert.equal(first.pages, undefined);
+  assert.equal((await fetch(2)).pageName, "Chapter 3");
+  book.pages[0].visible = false;
+  assert.equal((await fetch(2)).pageName, "Chapter 4");
+  const legacy = await fetch(undefined, false);
+  assert.equal(legacy.page, undefined);
+  assert.equal(legacy.blocks, undefined);
+  assert.match(legacy.text, /Chapter 4/);
+});
+
 test("late document and index results cannot cross a revoked permission or a replacement pack", async () => {
   const { add, run, game, opened } = setup();
   const { pack, addDoc, list } = add();
@@ -478,6 +505,10 @@ test("negotiated large books parse one current authorised page at a time without
     book.uuid + ".JournalEntryPage.p" + i, i === 1 ? "Hidden" : "Page " + i, 2,
     { parent: book, sort: i, visible: i !== 1, type: "text", text: { content: "a".repeat(16384) } }
   )).reverse();
+  // Native page bodies can be lazy. No sibling text should be read while
+  // opening the large book or jumping to one current visible ordinal.
+  const sibling = book.pages[0];
+  Object.defineProperty(sibling, "text", { get() { assert.fail("Read an unrequested page"); } });
   const parse = t.mock.method(document, "createElement");
   let answer;
   socket.send = data => { answer = JSON.parse(JSON.parse(data).chunk); };

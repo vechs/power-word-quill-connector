@@ -172,31 +172,56 @@ function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
   const visible = [];
   const parts = [], blocks = [], pages = [];
   let size = 0, runs = 0;
-  for (const page of Array.from(doc.pages).sort(bookOrder(doc))) {
+  for (const page of doc.pages) {
     if (!childOf(page, doc, "JournalEntryPage", gm)) continue;
     const name = title(page.name);
     if (!name || !view(page)) continue;
-    size += name.length + (page.text?.content?.length ?? 0);
-    if ((!paged && size > SIZE) || (paged && visible.length >= 10000)) return unavailable();
+    if (paged) {
+      if (visible.length >= 10000) return unavailable();
+    } else {
+      size += name.length + (page.text?.content?.length ?? 0);
+      if (size > SIZE) return unavailable();
+    }
     visible.push({ page, name });
+  }
+  // Avoid reading sort metadata for invisible siblings. Sort only the
+  // bounded set of authorised pages using Foundry's category order.
+  const compare = bookOrder(doc);
+  visible.sort((a, b) => compare(a.page, b.page));
+  // A specific page request and a large book both bypass the combined
+  // layout. Avoid materialising sibling text merely to measure its length.
+  if (paged && ordinal === undefined && visible.length <= 64) {
+    for (const { page, name } of visible) {
+      size += name.length + (page.text?.content?.length ?? 0);
+      if (size > 256 * 1024) break;
+    }
   }
   // Ordinals belong to this user's current authorised order only. Do not
   // parse hidden pages or retain any body across reads or permission edits.
-  if (paged && (ordinal !== undefined || visible.length > 64 || size > 256 * 1024)) {
-    const number = ordinal ?? 1;
+  function single(number, parsed) {
     const selected = visible[number - 1];
     if (!selected) return denied();
-    const body = readPage(selected.page, false, rich, resolve);
+    const body = parsed ?? readPage(selected.page, false, rich, resolve);
     if (!body.text) body.text = "No readable text on this page. Open it in Foundry.";
     return { ...body, page: number, pageCount: visible.length, pageName: selected.name };
   }
+  if (paged && (ordinal !== undefined || visible.length > 64 || size > 256 * 1024)) {
+    return single(ordinal ?? 1);
+  }
+  // Even a short journal can exceed the combined formatting budget.
+  // Switch negotiated readers to the same single-page path instead of
+  // flattening all chapters. Never reuse the projected body on a later read.
+  const canSplit = paged && visible.length > 1;
+  let first;
   for (const { page, name } of visible) {
     const body = readPage(page, false, rich, resolve);
+    if (canSplit) first ??= body;
     if (!body.text) continue;
     parts.push(name + "\n" + body.text);
     // The relay limits cover the entire entry, including tables and our
     // headings. Keep all readable plain text if the combined layout is large.
     if (!rich || !body.blocks || blocks.length + body.blocks.length + 1 > 2048) {
+      if (canSplit) return single(1, first);
       rich = false;
       continue;
     }
@@ -207,7 +232,10 @@ function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
       runs += block.runs?.length ?? 0;
       for (const row of block.rows ?? []) for (const cell of row) runs += cell.runs.length;
     }
-    if (runs > 16384) rich = false;
+    if (runs > 16384) {
+      if (canSplit) return single(1, first);
+      rich = false;
+    }
   }
   if (!parts.length) return denied();
   return { text: parts.join("\n\n"), secret: "", ...(rich ? { blocks } : {}),
