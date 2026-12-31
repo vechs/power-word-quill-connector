@@ -604,3 +604,61 @@ test("browser relay negotiation projects the authorised catalogue, indexed pages
   assert.deepEqual(await fetch(list), denied);
   assert.deepEqual((await fetch({op:"list"})).packs, []);
 });
+
+test("changed pack pages reuse only exact current row revisions in the same reader", async () => {
+  const { add, calls, opened } = setup();
+  const { pack, addDoc, list } = add();
+  for (const id of ["a", "b", "c", "d"]) addDoc(id, "Entry " + id);
+  const indexes = new WeakMap();
+  const page = revision => inspectPack(false, { ...list, revision }, opened, true, undefined, { indexes });
+  const first = await page();
+  first.docs[0].revision = "corrupted by caller";
+  assert.ok((await page(first.revision)).unchanged);
+  pack.index.get("b").name = "Revised";
+  pack.index.get("c")._stats.modifiedTime++;
+  pack.index.get("d").ownership = { default: 0 };
+  const updated = await page(first.revision);
+  assert.equal(updated.docs.length, 3);
+  assert.deepEqual(updated, await inspectPack(false, list, opened));
+  assert.notEqual(updated.docs[1].revision, first.docs[1].revision);
+  assert.notEqual(updated.docs[2].revision, first.docs[2].revision);
+  assert.ok(calls.every(([, fields]) => Array.isArray(fields)));
+});
+
+test("delta hashing never crosses denied reads or offline snapshots", async t => {
+  const { add, opened } = setup();
+  const { pack, addDoc, list } = add();
+  addDoc("a", "First");
+  addDoc("b", "Second");
+  const indexes = new WeakMap();
+  const hashes = t.mock.method(crypto.subtle, "digest");
+  const refresh = async (snapshot = false) => {
+    hashes.mock.resetCalls();
+    const result = await inspectPack(false, list, opened, true, undefined, { indexes, snapshot });
+    assert.equal(result.docs.length, 2);
+    return hashes.mock.callCount();
+  };
+  assert.equal(await refresh(), 3);
+  pack.index.get("a").name = "Revised";
+  assert.equal(await refresh(), 2);
+  const level = pack.level;
+  pack.level = 0;
+  assert.deepEqual(await inspectPack(false, list, opened, true, undefined, { indexes }), denied);
+  pack.level = level;
+  assert.equal(await refresh(), 3);
+  assert.equal(await refresh(), 1);
+  assert.equal(await refresh(true), 3);
+  assert.equal(await refresh(), 3);
+});
+
+test("in-place reader identity changes cancel delayed document and index reads", async () => {
+  const { add, run, game } = setup({ ...player });
+  const { addDoc, list } = add();
+  const doc = addDoc("a", "Key");
+  const pending = run(list);
+  game.world.id = "next";
+  assert.deepEqual(await pending, denied);
+  const detail = run(read(doc));
+  game.user.id = "next";
+  assert.deepEqual(await detail, denied);
+});

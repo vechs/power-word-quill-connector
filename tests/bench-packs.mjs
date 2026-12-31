@@ -52,6 +52,16 @@ const hit = await measure(async () => {
   assert.ok(data.unchanged);
   assert.equal(data.docs.length, 0);
 }, 10);
+// One catalogue mutation invalidates the page, not every row hash.
+const delta = await measure(async i => {
+  index.get("1").name = "Changed item " + i;
+  const data = await request({ ...open, revision });
+  assert.equal(data.unchanged, false);
+  assert.equal(data.docs.length, N * 0.8);
+  assert.notEqual(revision, data.revision);
+  revision = data.revision;
+}, 5);
+assert.equal(delta.bodies + delta.closes, 0);
 const reads = await measure(async i => {
   const data = await request({ op: "read", uuid: pack.getUuid(String(i)) });
   assert.equal(data.op, i % 5 ? "read" : "error");
@@ -83,5 +93,5 @@ assert.equal(reopen.closes, 0);
 const idle = await measure(() => done, 1);
 hook.disable();
 library.close();
-console.table({ cold, hit, reads, reopen, idle: { ...idle, timerCallbacks } });
+console.table({ cold, hit, delta, reads, reopen, idle: { ...idle, timerCallbacks } });
 assert.equal(idle.indexes + idle.bodies + idle.outboundBytes + idle.closes + timerCallbacks, 0);

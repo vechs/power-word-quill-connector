@@ -66,3 +66,5 @@ Keep token placement outside the wizard wire contract. Only a reviewed journal l
 Keep the opt-in test module under tests/acceptance outside every installer. Exercise both roles with synthetic data and a fresh disposable directory only.
 
 Keep the loopback relay soak and its release gate aligned. Report aggregate timings and process memory only, never payloads or authentication material.
+
+Scope compendium revision reuse to one page per reader and exact version input. Revalidate grants on every request and discard cached data with the session. Check delta costs in `node tests/bench-packs.mjs`.

@@ -7,6 +7,9 @@ const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const TYPES = new Map([["JournalEntry", "journal"], ["Actor", "actor"], ["Item", "item"]]);
 const SIZE = 4 * 1024 * 1024;
 const encoder = new TextEncoder();
+// One bounded page per live reader. Keys are exact revision inputs, never
+// permission decisions or bodies. Dropping the reader releases the page.
+const recentHashes = new WeakMap();
 const denied = () => ({ op: "error", code: "denied" });
 const unavailable = () => ({ op: "error", code: "unavailable" });
 
@@ -244,6 +247,10 @@ function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
 
 export async function inspectPack(gm, request, opened, rich = true, active = () => true,
     { indexes, layout = false, snapshot = false, bookPages = false, directory } = {}) {
+  // Detach first. A denied or interrupted directory read must release the
+  // old projection, and offline snapshots cannot consume the live page.
+  const previous = indexes && !snapshot && recentHashes.get(indexes);
+  if (indexes && (snapshot || request.op === "pack")) recentHashes.delete(indexes);
   const target = request.op === "read" ? parse(request.uuid) : undefined;
   const paged = bookPages && rich && layout && !snapshot && target?.type === "JournalEntry";
   if (request.page !== undefined && (!paged || !Number.isSafeInteger(request.page) ||
@@ -251,11 +258,12 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   const id = request.op === "pack" ? request.pack : target?.pack;
   if (typeof id !== "string" || !PACK.test(id) || !active() || !current(gm)) return denied();
   const user = game.user, world = game.world, pack = game.packs?.get(id);
-  const role = user.role;
+  const role = user.role, userId = user.id, worldId = world.id;
   const info = describe(pack, gm);
   if (!info || info.id !== id || (target && target.type !== pack.documentName)) return denied();
   const valid = () => {
-    if (!active() || game.user !== user || game.world !== world || user.role !== role || !current(gm)) return false;
+    if (!active() || game.user !== user || user.id !== userId || game.world !== world ||
+        world.id !== worldId || user.role !== role || !current(gm)) return false;
     const fresh = describe(pack, gm);
     return fresh?.id === id && fresh.kind === info.kind && fresh.name === info.name;
   };
@@ -279,14 +287,35 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
     const revision = await digest(projection.input);
     if (!valid()) return denied();
     const unchanged = revision === request.revision;
+    const same = previous?.index === populated && previous?.pack === pack &&
+      previous?.world === world && previous?.worldId === worldId && previous?.user === user &&
+      previous?.userId === userId && previous?.role === role &&
+      previous?.gm === gm && previous?.after === directory?.after;
     if (!unchanged) {
-      for (let i = 0; i < docs.length; i += 128) {
-        const hashes = await Promise.all(versions.slice(i, i + 128).map(digest));
+      const missing = [];
+      versions.forEach((key, i) => {
+        const cached = same && previous.hashes.get(key);
+        if (cached) docs[i].revision = cached;
+        else missing.push(i);
+      });
+      for (let i = 0; i < missing.length; i += 128) {
+        const batch = missing.slice(i, i + 128);
+        const hashes = await Promise.all(batch.map(j => digest(versions[j])));
         if (!valid()) return denied();
-        hashes.forEach((hash, j) => { docs[i + j].revision = hash; });
+        hashes.forEach((hash, j) => { docs[batch[j]].revision = hash; });
       }
     }
     if (pack.index !== populated || !stillMatches(pack, info, gm, projection)) return denied();
+    if (indexes) {
+      if (!unchanged && !snapshot) {
+        const hashes = new Map();
+        versions.forEach((key, i) => hashes.set(key, docs[i].revision));
+        recentHashes.set(indexes, { pack, index: populated, world, worldId, user, userId, role, gm,
+          after: directory?.after, revision, hashes });
+      } else if (same && previous.revision === revision) {
+        recentHashes.set(indexes, previous);
+      }
+    }
     indexes?.set(pack, populated);
     return { op: "pack", pack: id, revision, unchanged, docs: unchanged ? [] : docs, truncated };
   }
