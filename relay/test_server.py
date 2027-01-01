@@ -577,6 +577,16 @@ class Session(RelayFixture):
                     packet = await gm.receive_json(timeout=2)
                 self.assertTrue(packet["close"])
 
+    def test_wizard_content_rights(self):
+        source = dict(id="a"*64, system="pf2e", revision="test", publication="Synthetic",
+                      license="ORC", export=True, ai=False, notice="Synthetic attribution")
+        def valid(rows):
+            return valid_wizard({"op":"wizard","draft":dict(mechanics_fixture(),attribution=rows)})
+        self.assertTrue(valid([source]))
+        for rows in ([], [source,source], [dict(source,export=False)], [dict(source,license="unknown")],
+                     [dict(source,notice="x"*21001)], [dict(source,script="forbidden")]):
+            self.assertFalse(valid(rows))
+
     def test_wizard_references_only_in_descriptions(self):
         example = mechanics_fixture()
         def accepts(**fields):

@@ -473,6 +473,26 @@ def valid_wizard(request, artwork_origin=None):
     if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
             not text(d.get("description"), True, links=True)):
         return False
+    if "attribution" in d:
+        rows = d["attribution"]
+        fields = {"id","system","revision","publication","license","notice","ai","export"}
+        if type(rows) is not list or not 1 <= len(rows) <= 32:
+            return False
+        for entry in rows:
+            if (not shape(entry, fields) or entry["export"] is not True or
+                    type(entry["ai"]) is not bool or entry["system"] != "pf2e" or
+                    entry["license"] not in ("ORC","OGL") or entry["license"] != rows[0]["license"] or
+                    type(entry["id"]) is not str or not HEX.fullmatch(entry["id"]) or
+                    any(type(entry[key]) is not str or not entry[key].strip() or len(entry[key]) > limit
+                        for key, limit in (("revision",100),("publication",160),("notice",21000)))):
+                return False
+        try:
+            if (len({r["id"] for r in rows}) != len(rows) or
+                    len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) > 24000):
+                return False
+        except UnicodeError:
+            return False
+        d = {key: value for key,value in d.items() if key != "attribution"}
     if "artwork" in d:
         art = d["artwork"]
         if (d.get("kind") not in ("monster", "item") or not artwork_origin or
