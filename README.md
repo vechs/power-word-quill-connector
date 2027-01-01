@@ -479,15 +479,22 @@ For policy catalogues both peers must advertise `wizard_notices`. The relay and 
 
 Pack portraits and tokens are referenced inside Foundry only. Scene previews skip non-world backgrounds, foregrounds, tiles and token textures. Operators and GMs remain responsible for checking the rights to artwork copied into world folders.
 
-### Temporary Campaign Wizard catalogue
+### Campaign Wizard sources
 
-A paired PF2e GM can choose **Connect Foundry** in PWQ and compare the
-eight-character code before approving sources in Foundry. All boxes start
-clear. Choose only packs and world directories you have permission to share.
-Public descriptions require a separate checkbox. Search lists are held in the
-active GM tab for five minutes. Only one selected document is read at a time.
-The connector drops approval on disconnect and access changes. A new approval
-replaces the previous one. Saved campaign creations remain after expiry.
+As the active GM of a PF2e world, open **Configure Settings → PW: Quill (Connector) → Configure Compendiums**.
+Choose the Actor and Item packs you can share, then **Save**. **Select all** and
+**Deselect all** affect the listed compendiums only. **World actors**, **World items**
+and **Share public descriptions** are independent. All sources start unchecked.
+The setting follows your Foundry user in this world across logins. Newly installed
+packs stay unselected.
+
+The paired PWQ campaign owner can search these sources while the GM is
+connected. Opening the catalogue requires no additional prompt, pairing code or
+timed unlock. The connector keeps search results in memory, rechecks permissions
+and loads individual documents on selection. Saving changed settings or losing GM
+access invalidates existing searches. Reopen the catalogue to use the new list.
+Previously saved campaign creations remain available. Creating a document in
+Foundry still requires the GM to review the specific proposal.
 
 Proxy WebSocket upgrades for `/v2/browser-catalogue` with the existing exact
 PWQ origin allowlist and per-world wizard signing key. This channel does not

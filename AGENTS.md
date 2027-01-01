@@ -89,7 +89,10 @@ Require negotiated wizard_notices for the shared registry and test changed, miss
 
 Keep negotiated PF2e catalogue reads isolated on `/v2/browser-catalogue` with the
 `pwq-catalogue-v1` signing domain. Never accept a creation grant, player key or
-offline snapshot for catalogue access. Recheck the active GM and pack, expire
-selections and keep each read to one reviewed page or document. Re-run
+offline snapshot for catalogue access. Store source IDs and the public description
+preference in the GM's Foundry user settings. Keep compendium bulk actions
+independent of world sources and descriptions. Recheck the active GM and
+pack and clear stale reads on preference or permission changes and disconnect.
+Never prompt again or add a timed unlock for paired catalogue reads. Re-run
 `node --test tests/packs.test.mjs` and the relay suite. Check the PWQ
 `tests/server/catalogue_parity.py` fixture before changing projection fields.

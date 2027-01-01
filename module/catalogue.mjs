@@ -1,31 +1,103 @@
-// One active Foundry GM, one short-lived approval. Neither documents nor
+// One active Foundry GM. Only source preferences persist. Neither documents nor
 // directory pages are retained in the relay, game settings or browser storage.
 import { fullGM, pf2eKind, identified, label, enrich } from "./library.mjs";
-import { packList, cataloguePack, catalogueEntry, catalogueDocument } from "./packs.mjs";
+import { cataloguePack, catalogueEntry, catalogueDocument } from "./packs.mjs";
 import { mechanics } from "./catalogue-data.mjs";
 
 const clean = (s, n=80) => typeof s === "string" && !enrich.test(s) && !/[<>{}]/u.test(s) ? label(s,n) : "";
 const fields = ["type","system.details.level.value","system.details.publication",
   "system.publication","system.actionType.value","system.identification.status","system.attributes.adjustment"];
 const escape = s => s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-async function choose(sources, scope) {
-  const content = `<p>Share selected names, sources and levels with the requesting PWQ campaign GM for five minutes. Selected mechanics can be saved in this campaign. Verify the pairing code in PWQ before sharing.</p>
-    <p>Pairing code <strong>${scope.slice(0,8)}</strong></p>
-    <div style="max-height:45vh;overflow:auto">${sources.map((p,i) =>
-      `<label style="display:block"><input type="checkbox" name="p${i}"> ${escape(p.title)} · ${escape(p.id)}</label>`).join("")}</div>
-    <label><input type="checkbox" name="prose"> Include public descriptions on selection</label>`;
-  return foundry.applications.api.DialogV2.wait({window:{title:"PWQ · Share PF2e sources"},content,
-    buttons:[{action:"cancel",label:"Cancel",default:true,callback:()=>null},
-      {action:"share",label:"Share for 5 minutes",callback:(_,button)=>({
-        selected:sources.filter((_,i)=>button.form.elements["p"+i]?.checked),
-        prose:button.form.elements.prose.checked})}]});
+const MODULE = "power-word-quill-connector";
+const SETTING = "wizardSources";
+
+function preferences() {
+  const value = game.settings.get(MODULE, SETTING);
+  return { ids: new Set(Array.isArray(value?.ids) ? value.ids : []), prose: value?.prose === true };
 }
+
 function available() {
-  const list = packList(true).filter(p=>p.kind!=="journal")
-    .map(({id,name})=>({id,title:name,pack:game.packs.get(id)}));
-  for (const id of ["actors","items"]) if (game[id]) list.unshift({id,title:"World "+id,world:true});
-  return list;
+  if (!fullGM() || game.system?.id !== "pf2e") return [];
+  const sources = [];
+  for (const id of ["actors", "items"]) {
+    if (game[id]) sources.push({ id, title: "World " + id });
+  }
+  // The local settings list is not a wire response. Do not truncate it at
+  // the player directory's byte or page limit, or fetch a single index here.
+  for (const pack of game.packs?.values() ?? []) {
+    const info = cataloguePack(pack);
+    if (info && info.kind !== "journal") sources.push({ id: info.id, title: info.name, pack });
+  }
+  return sources;
 }
+
+export function registerCatalogueSettings(onChange) {
+  if (game.system?.id !== "pf2e") return;
+  game.settings.register(MODULE, SETTING, {
+    name: "Campaign Wizard sources", scope: "user", type: Object, config: false,
+    default: { ids: [], prose: false }, onChange
+  });
+  class WizardSources extends foundry.applications.api.DialogV2 {
+    constructor() {
+      const user = game.user, world = game.world.id;
+      const active = () => game.user === user && game.world.id === world && fullGM() && game.system.id === "pf2e";
+      const window = { title: "PW: Quill · Campaign Wizard" };
+      if (!active()) {
+        super({ window, content: "<p>Only the active GM can configure these sources.</p>",
+          buttons: [{ action: "close", label: "Close" }] });
+        return;
+      }
+      const { ids, prose } = preferences();
+      const sources = available();
+      const rows = sources.map(({ id, title, pack }, i) => {
+        const checked = ids.has(id) ? " checked" : "";
+        const text = pack ? escape(title) + " <small>" + escape(id) + "</small>" : escape(title);
+        return `<label style="display:flex;align-items:center;gap:6px">
+          <input type="checkbox" name="source${i}"${checked}> <span>${text}</span></label>`;
+      });
+      const group = packs => rows.filter((_, i) => Boolean(sources[i].pack) === packs).join("");
+      const content = `<p>Share sources with the paired PWQ campaign owner. Selected mechanics can be saved in the campaign.</p>
+        <fieldset><legend>World</legend>${group(false)}</fieldset>
+        <fieldset><legend>Compendiums</legend>
+          <div style="display:flex;gap:6px">
+            <button type="button" data-pwq-select>Select all</button>
+            <button type="button" data-pwq-deselect>Deselect all</button>
+          </div>
+          <div data-pwq-packs style="max-height:40vh;overflow:auto;overscroll-behavior:contain">
+            ${group(true) || "<p>No eligible Actor or Item compendiums.</p>"}
+          </div>
+        </fieldset>
+        <label><input type="checkbox" name="prose"${prose ? " checked" : ""}> Share public descriptions</label>`;
+      super({ window, position: { width: 520 }, content, buttons: [
+        { action: "cancel", label: "Cancel" },
+        { action: "save", label: "Save", default: true, callback: async (_, button) => {
+          if (!active()) return ui.notifications.warn("Only the active GM can configure these sources.");
+          const fields = button.form.elements;
+          const selected = sources.filter((_, i) => fields["source" + i].checked).map(s => s.id);
+          try {
+            await game.settings.set(MODULE, SETTING, { ids: selected, prose: fields.prose.checked });
+            ui.notifications.info("Campaign Wizard sources saved.");
+          } catch {
+            ui.notifications.error("Could not save Campaign Wizard sources.");
+          }
+        } }
+      ] });
+      this.addEventListener("render", () => {
+        const select = checked => {
+          for (const box of this.element.querySelectorAll("[data-pwq-packs] input")) box.checked = checked;
+        };
+        this.element.querySelector("[data-pwq-select]").addEventListener("click", () => select(true));
+        this.element.querySelector("[data-pwq-deselect]").addEventListener("click", () => select(false));
+      });
+    }
+  }
+  game.settings.registerMenu(MODULE, SETTING, {
+    name: "Campaign Wizard", label: "Configure Compendiums", restricted: true, type: WizardSources,
+    hint: "Choose the world sources, compendiums and public descriptions to share with PWQ.",
+    icon: "fa-solid fa-book-open"
+  });
+}
+
 function summary(entry, name, source) {
   const title = clean(name);
   if (!title || !identified(entry)) return;
@@ -41,16 +113,14 @@ function summary(entry, name, source) {
     component, kind:npc?"monster":entry.type==="equipment"?"item":"reference", subtype:entry.type};
 }
 export class Catalogue {
-  constructor(ws, prompt=choose) {
+  constructor(ws) {
     this.ws=ws;
-    this.prompt=prompt;
     this.hooks=[];
     this.version=0;
     this.owner=game.user;
     this.world=game.world.id;
   }
   clear() {
-    clearTimeout(this.timer);
     this.current=null;
     ++this.version;
     for (const [name,id] of this.hooks) Hooks.off(name,id);
@@ -62,7 +132,13 @@ export class Catalogue {
   }
   watch() {
     const on=(name,f)=>this.hooks.push([name,Hooks.on(name,f)]);
-    for (const name of ["updateUser","deleteUser","updateSetting","deleteCompendium"]) on(name,()=>this.clear());
+    for (const name of ["updateUser","deleteUser"]) on(name,()=>{ if (!this.valid()) this.clear(); });
+    on("updateSetting", setting => {
+      if (setting?.key === "core.compendiumConfiguration") this.clear();
+    });
+    on("deleteCompendium", pack => {
+      if (this.current?.sources.some(s => s.pack === pack)) this.clear();
+    });
     for (const name of ["updateCompendium",...["create","update","delete"].flatMap(a=>[a+"Actor",a+"Item"])])
       on(name,doc=>{
         for (const src of this.current?.sources??[]) {
@@ -76,7 +152,8 @@ export class Catalogue {
       });
   }
   check(state) {
-    if (!this.valid() || state!==this.current || !state || Date.now()>=state.until ||
+    if (!state || state!==this.current) throw Error();
+    if (!this.valid() ||
         state.sources.some(s=>s.pack && !cataloguePack(s.pack))) {
       this.clear();
       throw Error();
@@ -137,18 +214,16 @@ export class Catalogue {
     return {templates,page:q.page,more:false};
   }
   async query(q) {
-    if (!this.valid() || !/^[0-9a-f]{64}$/.test(q.scope)) throw Error();
+    if (!this.valid()) { this.clear(); throw Error(); }
+    if (!/^[0-9a-f]{64}$/.test(q.scope)) throw Error();
     if (q.op==="open") {
-      const version=this.version,deadline=Date.now()+85000;
-      const approval=await this.prompt(available(),q.scope);
-      if (Date.now()>deadline || !approval?.selected?.length || version!==this.version || !this.valid()) throw Error();
       this.clear();
-      const state=this.current={scope:q.scope,lease:crypto.randomUUID(),until:Date.now()+300000,
-        sources:approval.selected,prose:approval.prose};
+      const { ids, prose } = preferences();
+      const sources = available().filter(s => ids.has(s.id));
+      const state = this.current = { scope: q.scope, lease: crypto.randomUUID(), sources, prose };
       this.watch();
-      this.timer=setTimeout(()=>this.clear(),300000);
       this.check(state);
-      return {lease:state.lease, count:state.sources.length, until:state.until};
+      return { lease: state.lease, count: sources.length };
     }
     const state=this.current;
     this.check(state);

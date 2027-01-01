@@ -1,4 +1,4 @@
-import { Catalogue } from "./catalogue.mjs";
+import { Catalogue, registerCatalogueSettings } from "./catalogue.mjs";
 let catalogue;
 import { clean, Encounters, EventHistory, FILTERS, markersEnabled, project } from "./events.mjs";
 
@@ -242,6 +242,7 @@ Hooks.once("init", () => {
     name: "Public events", scope: "user", config: false, type: Object, default: {},
     onChange: syncEncounters
   });
+  registerCatalogueSettings(() => catalogue?.clear());
   class Settings extends foundry.applications.api.DialogV2 {
     constructor() {
       const gm = game.user.isGM;

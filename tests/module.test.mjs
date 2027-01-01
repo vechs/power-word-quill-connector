@@ -28,7 +28,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
     game: { release:{generation:14}, modules:new Map([["power-word-quill-connector",{version:"0.2.11",active:true}]]),user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
             settings: { register: (module, key, options) => {
                 assert.equal(module, "power-word-quill-connector");
-                assert.equal(options.scope, key === "relay" ? "world" : key === "events" ? "user" : "client");
+                assert.equal(options.scope, key === "relay" ? "world" : ["events", "wizardSources"].includes(key) ? "user" : "client");
                 assert.equal(options.config, false);
                 if (key === "events") onFilters = options.onChange;
               },

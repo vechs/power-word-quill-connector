@@ -699,7 +699,8 @@ test("catalogue only indexes approved sources and loads one current template", a
   addDoc("a","Sample",doc,{id:"a",...doc,toObject:()=>doc});
   addDoc("legacy","Legacy",{type:"npc",system:{}});
   add("Actor","private.other").addDoc("secret","Private",{type:"npc",system});
-  const c=new Catalogue({},async sources=>({selected:sources.filter(s=>s.id==="guide.tests")}));
+  game.settings = { get: () => ({ ids: ["guide.tests"] }) };
+  const c = new Catalogue({});
   try {
     const scope="1".repeat(64), {lease}=await c.query({op:"open",scope});
     const q={lease,scope,op:"search",kind:"monster",page:0,q:"",remaster:true};
@@ -728,4 +729,107 @@ test("catalogue only indexes approved sources and loads one current template", a
     await assert.rejects(c.query(q));
   } finally { c.close(); }
   assert.equal(listeners.size,0);
+});
+
+test("Configure Compendiums persists GM choices and invalidates old reads without pairing or a timer", async t => {
+  const {registerCatalogueSettings} = await import("../module/catalogue.mjs");
+  const {game,add,calls} = setup(gm);
+  game.system = {id: "pf2e"};
+  const {addDoc, pack} = add("Actor", "guide.beasts", "Beasts & Monsters");
+  add("Item", "guide.items", "Equipment");
+  add("JournalEntry", "guide.journals", "Not offered");
+  add("Item", "guide.hidden", "Hidden").pack.visible = false;
+  const doc = {type: "npc", name: "Frog", items: [], system: {
+    details: {level: {value: 1}, publicNotes: "Marsh dweller."},
+    attributes: {hp:{max: 10}, ac:{value: 11}, speed:{value: 25}}, perception:{mod: 3}, saves:{fortitude:{value:3}, reflex:{value:4}, will:{value:1}}
+  }};
+  addDoc("a", "Frog", doc, {id:"a", ...doc, toObject: () => doc});
+  let stored, menu, setting;
+  const events = new Map(), notices = [];
+  game.settings = {
+    register(_, key, data) { assert.equal(key, "wizardSources"); setting = data; },
+    registerMenu(_, key, data) { assert.equal(key, "wizardSources"); menu = data; },
+    get: () => stored ?? setting.default,
+    async set(_, key, value) {
+      assert.equal(key, "wizardSources");
+      stored = structuredClone(value);
+      setting.onChange();
+    }
+  };
+  globalThis.Hooks = {on: (name,fn) => events.set(name,fn), off: name => events.delete(name)};
+  globalThis.ui = {notifications: {info() {}, warn: text => notices.push(text), error: assert.fail}};
+  t.mock.timers.enable({apis:["Date", "setTimeout"], now: 1000});
+  const c = new Catalogue({});
+  t.after(() => c.close());
+  registerCatalogueSettings(() => c.clear());
+  assert.equal(setting.scope, "user");
+  assert.equal(setting.config, false);
+  assert.equal(menu.label, "Configure Compendiums");
+  assert.equal(menu.restricted, true);
+  const scope = "1".repeat(64);
+  const open = () => c.query({op: "open", scope});
+  const start = await open();
+  assert.equal(start.count, 0);
+  assert.equal("until" in start, false);
+  const dialog = new menu.type();
+  assert.match(dialog.options.content, /Beasts &amp; Monsters/);
+  assert.doesNotMatch(dialog.options.content, /checked|Hidden|Not offered|pairing|minutes/i);
+  assert.equal(calls.length, 0);
+  const fields = Object.fromEntries(["source0","source1","source2","source3","prose"].map(k => [k, {checked:false}]));
+  const handlers = {};
+  dialog.element = {
+    querySelector: selector => ({addEventListener: (_,cb) => { handlers[selector] = cb; }}),
+    querySelectorAll: selector => {
+      assert.equal(selector, "[data-pwq-packs] input");
+      return [fields.source2, fields.source3];
+    }
+  };
+  dialog.renderEvent();
+  handlers["[data-pwq-select]"]();
+  assert.deepEqual(Object.values(fields).map(f => f.checked), [false,false,true,true,false]);
+  handlers["[data-pwq-deselect]"]();
+  assert.ok(Object.values(fields).every(f => !f.checked));
+  assert.equal(stored, undefined);
+  fields.source2.checked = true;
+  const save = () => dialog.options.buttons.find(b => b.action === "save").callback(null, {form: {elements: fields}});
+  await save();
+  assert.deepEqual(stored, {ids:["guide.beasts"], prose:false});
+  assert.match(new menu.type().options.content, /name="source2" checked/);
+  const q = {scope, op:"search", kind:"monster", page:0, q:"", lease:start.lease};
+  await assert.rejects(c.query(q));
+  q.lease = (await open()).lease;
+  t.mock.timers.tick(24 * 3600 * 1000);
+  events.get("updateSetting")({key:"other.unrelated"});
+  const [row] = (await c.query(q)).templates;
+  assert.equal(row.title, "Frog");
+  const read = {...q, op:"read", ...row};
+  assert.equal((await c.query(read)).source.description, "");
+  const pending = Promise.withResolvers();
+  const getDocument = pack.getDocument;
+  pack.getDocument = async id => { await pending.promise; return getDocument(id); };
+  const loading = c.query(read);
+  await Promise.resolve();
+  fields.prose.checked = true;
+  await save();
+  assert.match(new menu.type().options.content, /name="prose" checked/);
+  pending.resolve();
+  await assert.rejects(loading);
+  await assert.rejects(c.query(q));
+  const reconnected = new Catalogue({});
+  q.lease = (await reconnected.query({op:"open",scope})).lease;
+  const [fresh] = (await reconnected.query(q)).templates;
+  document.createElement = () => ({content:{querySelectorAll:() => [], textContent: "Marsh dweller."}});
+  assert.equal((await reconnected.query({...q, op:"read", ...fresh})).source.description, "Marsh dweller.");
+  game.users.activeGM = undefined;
+  await assert.rejects(reconnected.query(q));
+  assert.equal(events.size, 0);
+  fields.source2.checked = false;
+  await save();
+  assert.deepEqual(stored, {ids:["guide.beasts"], prose:true});
+  assert.equal(notices.length, 1);
+  assert.doesNotMatch(new menu.type().options.content, /Beasts/);
+  game.users.activeGM = gm;
+  await assert.rejects(reconnected.query(q));
+  reconnected.close();
+  await assert.rejects(reconnected.query({op:"open",scope}));
 });

@@ -19,7 +19,12 @@ const pack={index,collection:id,title:"Synthetic",documentName:"Actor",visible:t
     return documentOf(this.getUuid(key),index.get(key).name,2,{type:"npc",pack:id,toObject:()=>npc});
   }};
 game.packs=new Map([[id,pack]]);
-const c=new Catalogue({},async list=>({selected:list.filter(p=>p.id===id),prose:false}));
+game.settings={get(module,key){
+  assert.equal(module,"power-word-quill-connector");
+  assert.equal(key,"wizardSources");
+  return {ids:[id],prose:false};
+}};
+const c=new Catalogue({});
 try {
   const scope="a".repeat(64),{lease}=await c.query({op:"open",scope});
   const query={op:"search",lease,scope,kind:"monster",q:"",page:0};
