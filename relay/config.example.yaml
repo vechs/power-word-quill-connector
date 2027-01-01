@@ -36,5 +36,8 @@ pwq_origins: []
 worlds:
   - world: example-world
     gm_secret: "replace-with-64-random-lowercase-hex-characters"
+    # Optional. Generate another independent key with openssl rand -hex 32.
+    # Share only with PWQ Server's PWQ_WIZARD_BINDINGS for this campaign.
+    # wizard_secret: "replace-with-an-independent-64-character-hex-key"
   - world: second-world
     gm_secret: "replace-with-a-different-64-character-hex-key"
