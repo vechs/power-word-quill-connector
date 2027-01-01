@@ -11,7 +11,7 @@ game.system={id:"pf2e"};
 let loads=0,reads=0;
 const id="synthetic.npcs",index=new Map();
 for(let i=0;i<count;++i) index.set(String(i),{_id:String(i),name:"Guard "+i,type:"npc",system:{details:npc.system.details}});
-const pack={collection:id,title:"Synthetic",documentName:"Actor",visible:true,
+const pack={index,collection:id,title:"Synthetic",documentName:"Actor",visible:true,
   testUserPermission:()=>true,getUuid:key=>"Compendium."+id+".Actor."+key,
   async getIndex(){++loads;return index;},
   async getDocument(key){
