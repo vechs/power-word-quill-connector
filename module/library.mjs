@@ -1050,22 +1050,23 @@ function reviewPanel(title, name, text, audience) {
 }
 
 function review(request, previous, recipients, signal, creation, options) {
+  const reuse = options?.reuse === true;
   return new Promise(resolve => {
     const dialog = new foundry.applications.api.DialogV2({
       window: { title: creation ? "Power Word Quill · Review creation" : "Power Word Quill · Review journal publication" }, modal: true,
       position: { width: previous ? 820 : 560 },
-      content: `<p>${previous ? "Replace this handout" : "Create a new " + (creation ?? "handout")} in ${escape(game.world.id)}?</p>
+      content: `<p>${previous ? "Replace this handout" : reuse ? "Use the existing item" : "Create a new " + (creation ?? "handout")} in ${escape(game.world.id)}?</p>
         ${previous && previous.audience !== recipients ? "<p><strong>Visibility will change.</strong> Check who will have access.</p>" : ""}
-        ${!previous ? "<p>Destination · " + EXPORTS + " (create missing root folders)</p>" : ""}
+        ${!previous && !reuse ? "<p>Destination · " + EXPORTS + " (create missing root folders)</p>" : ""}
       <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
-          ${reviewPanel("Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
+          ${reviewPanel(reuse ? "Existing item" : "Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
         </div>
         ${options?.content ?? ""}`,
       buttons: [
         { action: "reject", label: "Reject", default: true, callback: () => finish(false) },
-        { action: "publish", label: creation ? "Create" : "Publish",
-          callback: (_, button) => finish(options?.select(button?.form?.elements) ?? true) }
+        { action: "publish", label: reuse ? "Use existing" : creation ? "Create" : "Publish",
+          callback: (_, button) => finish(options?.select?.(button?.form?.elements) ?? true) }
       ]
     });
     const timeout = setTimeout(cancel, 90000);

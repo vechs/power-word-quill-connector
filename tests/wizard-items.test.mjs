@@ -101,3 +101,40 @@ test("a revised world source or lost permission during approval invalidates the 
     assert.equal(writes.length,0);
   }
 });
+
+const gear = { system:"pf2e", kind:"item", name:"Lantern", level:3, price_gp:1,
+  description:"See [[Spark|Spell]].", rarity:"common", bulk:"L" };
+
+test("same-type standalone gear opens only on GM approval, without duplicate writes", async () => {
+  const {add, send, writes, previews} = setup();
+  let opened = 0;
+  add("lamp","Lantern","equipment").sheet = { render() { opened++; } };
+  assert.equal((await send(gear, () => false)).status,"rejected");
+  assert.equal(opened,0);
+  assert.equal((await send(gear)).status,"reused");
+  assert.match(previews[1],/unchanged/);
+  assert.equal(opened,1);
+  add("second","Lantern","equipment");
+  assert.equal((await send(gear)).status,"conflict");
+  assert.equal(writes.length,0);
+});
+
+test("new gear with a same-name spell is created with a typed link, not reused", async () => {
+  const {add, send, writes} = setup();
+  add("notGear","Lantern","spell");
+  add("spark","Spark","spell");
+  assert.equal((await send(gear)).status,"created");
+  assert.equal(writes[0].data.system.description.value,"<p>See @UUID[Item.spark].</p>");
+});
+
+test("report a partial receipt if a creation hook breaks an embedded spell reference", async () => {
+  const {add, send} = setup();
+  add("spark","Spark","spell");
+  foundry.documents.Actor.implementation.create = async data => {
+    data.items[0].system.slots.slot1.prepared[0].id = "replaced";
+    return data;
+  };
+  const spellcasting = [{name:"Light",mode:"prepared",dc:10,attack:3,tradition:"arcane",
+    slots:[0,1],spells:[{name:"Spark",rank:1,uses:1}]}];
+  assert.equal((await send({...monster,spellcasting})).status,"partial");
+});

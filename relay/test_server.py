@@ -543,7 +543,7 @@ class Session(RelayFixture):
                 if command["op"] == "wizard":
                     self.assertEqual(packet["wizard"], 1)
                     self.assertEqual(packet["request"], command)
-                    response = {"op": "result", "status": "partial" if command == encounter else "created"}
+                    response = {"op": "result", "status": "partial" if command == encounter else "reused" if command == request else "created"}
                     await gm.send_json({"library": 2, "session": packet["session"], "invalidate": True})
                     await gm.send_json({"library": 2, "session": packet["session"],
                                         "chunk": json.dumps(response), "last": True})

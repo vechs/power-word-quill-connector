@@ -539,14 +539,15 @@ export async function createWizard(request, active, signal, review, escape) {
   const d = structuredClone(request.draft);
   // Build the inert preview and exact source before yielding to the reviewer.
   const labels = resolveLabels(d);
-  let lookup, sources = noItems;
+  let lookup, existing, sources = noItems;
   const needsLinks = JSON.stringify(d).includes("[[");
   const hasParts = d.kind === "monster" && (labels.attacks.length || d.actions || d.passives ||
     d.effects || d.items || d.spellcasting?.some(row => row.spells?.length));
   const hasLibrary = game.packs?.size || Array.from(game.items?.values() ?? []).some(item => item.type);
-  if (needsLinks || (hasParts && hasLibrary)) {
+  if (needsLinks || ((hasParts || d.kind === "item") && hasLibrary)) {
     try {
       lookup = await wizardLookup(current);
+      if (d.kind === "item") existing = await lookup.item(d.name, d.item_type ?? "equipment");
       if (hasParts) sources = await resolveItems(d, labels.attacks, lookup);
     } catch {
       return result("conflict");
@@ -554,6 +555,20 @@ export async function createWizard(request, active, signal, review, escape) {
     if (!lookup.current()) return result("conflict");
   }
   const live = () => current() && (!lookup || lookup.current());
+  // A requested standalone item must never silently replace a GM document
+  // or make a second copy. No document identifiers leave this client.
+  const reuse = async doc => {
+    const text = [doc.type + " · " + (doc.pack || "World items"),
+      "Keep this item unchanged. The wizard edits will not be applied. Rename the proposal to create a separate item."].join("\n");
+    if (!await review({name:doc.name, text}, null, "Existing permissions", signal, "PF2e item", {reuse:true})) {
+      return result("rejected");
+    }
+    if (!live()) return result("conflict");
+    doc.sheet?.render?.({force:true});
+    return result("reused");
+  };
+  if (existing) return reuse(existing);
+  if (d.kind === "item" && lookup?.ambiguous(d.name, d.item_type ?? "equipment")) return result("conflict");
   const format = text => escape(lookup && text.includes("[[") ? lookup.link(text) : text);
   spellLabels(d, labels, sources);
   const proposal = documentFor(d, format, labels, sources);
@@ -574,6 +589,16 @@ export async function createWizard(request, active, signal, review, escape) {
   if (selection !== true) {
     if (!customise(d, proposal, preview, selection, format)) return result("failed");
     if (!referencesCurrent(d, selection)) return result("conflict");
+    if (selection.treasure && lookup) {
+      let treasure;
+      try {
+        treasure = await lookup.item(d.name, "treasure");
+      } catch {
+        return result("conflict");
+      }
+      if (!live() || lookup.ambiguous(d.name, "treasure")) return result("conflict");
+      if (treasure) return reuse(treasure);
+    }
     if (!await review(preview, null, audience, signal, proposal.label)) return result("rejected");
     if (!live() || !referencesCurrent(d, selection)) return result("conflict");
   }
