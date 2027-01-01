@@ -1344,6 +1344,8 @@ class WorldSession:
         self.gm = None
         self.connector = None
         self.artwork = False
+        self.catalogue = False
+        self.queries = {}
         self.wizard = None
         self.spent = {}
         self.recorder = None
@@ -1361,11 +1363,13 @@ class WorldSession:
         features = ["export_folders", "encounter_set", "strike_range"] if live else []
         if live and self.wizard:
             features.append("wizard_grant")
+            if self.catalogue:
+                features.append("pf2e_catalogue")
             if self.artwork:
                 features.append("wizard_artwork")
         return {"relay": RELAY_VERSION, "connector": live, "features": features}
 
-    def redeem(self, auth):
+    def redeem(self, auth, *, catalogue=False):
         """Spend an exact-world, exact-proposal grant before any await or GM dispatch."""
         key = self.cfg.wizard_secret
         if (not key or not self.gm or self.gm.closed or not self.wizard or self.wizard.reader or
@@ -1378,7 +1382,8 @@ class WorldSession:
         nonce, expires = auth["nonce"], auth["expires"]
         if not now < expires <= now + 60:
             raise ValueError()
-        message = f"pwq-wizard-v1:{self.cfg.world}:{expires}:{nonce}:{auth['digest']}"
+        purpose = "catalogue" if catalogue else "wizard"
+        message = f"pwq-{purpose}-v1:{self.cfg.world}:{expires}:{nonce}:{auth['digest']}"
         proof = hmac.new(key.encode("ascii"), message.encode("ascii"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(proof, auth["proof"]):
             raise ValueError()
@@ -1389,6 +1394,32 @@ class WorldSession:
         self.spent[nonce] = expires
         return self.wizard
 
+    async def query(self, ws, auth):
+        """One bounded read. Never attach the reader to publication or snapshots."""
+        if not self.catalogue or len(self.queries) >= 4:
+            raise ValueError()
+        self.redeem(auth, catalogue=True)
+        gm, nonce = self.gm, auth["nonce"]
+        wire = await ws.receive_str(timeout=5)
+        if hashlib.sha256(wire.encode()).hexdigest() != auth["digest"]:
+            raise ValueError()
+        request = json.loads(wire)
+        if (gm is not self.gm or not self.catalogue or type(request) is not dict or
+                request.get("op") not in ("open", "search", "read", "close") or
+                type(request.get("scope")) is not str or not HEX.fullmatch(request["scope"]) or
+                len(self.queries) >= 4):
+            raise ValueError()
+        done = asyncio.get_running_loop().create_future()
+        self.queries[nonce] = done, []
+        try:
+            await asyncio.wait_for(gm.send_json(dict(library=2, catalogue=1, nonce=nonce, request=request)), 3)
+            answer = await asyncio.wait_for(done, 90 if request["op"] == "open" else 20)
+            if gm is not self.gm or gm.closed or not answer:
+                raise ValueError()
+            await ws.send_str(answer)
+        finally:
+            self.queries.pop(nonce, None)
+
     def revoke(self, module, invalid):
         bridge = self.libraries.pop(module, None)
         if bridge and bridge.reader:
@@ -1397,6 +1428,21 @@ class WorldSession:
     async def control(self, ws, user, version, packet):
         if type(packet) is not dict or packet.get("library") != 2:
             return False
+        if "catalogue" in packet:
+            if ws is not self.gm or not self.catalogue or packet["catalogue"] != 1:
+                raise ValueError()
+            pending = self.queries.get(packet.get("nonce"))
+            if pending and not pending[0].done():
+                done, chunks = pending
+                chunk = packet.get("chunk")
+                if type(chunk) is not str or len(chunks) >= 48 or len(chunk.encode()) > 32000:
+                    done.set_result(None)
+                else:
+                    chunks.append(chunk)
+                    if packet.get("last") is True:
+                        answer = "".join(chunks)
+                        done.set_result(answer if len(answer.encode()) <= 131072 else None)
+            return True
         if "wizardGrant" in packet:
             if not self.wizard or ws is not self.gm or packet["wizardGrant"] != 1:
                 raise ValueError()
@@ -1496,16 +1542,20 @@ class WorldSession:
                             self.snapshots.revoke(grant.world, grant.user)
                 await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1,
                                     "wizard": 1, "wizardGrant": bool(self.cfg.wizard_secret),
-                                    **({"wizardArtwork": 1} if self.cfg.wizard_secret else {})})
+                                    **({"wizardArtwork": 1, "catalogue": 1} if self.cfg.wizard_secret else {})})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
-                    if type(packet) is dict and set(packet) - {"wizardArtwork"} == {"wizard", "connector"}:
+                    if type(packet) is dict and set(packet) - {"wizardArtwork", "catalogue"} == {"wizard", "connector"}:
                         if (self.connector is not None or type(packet["wizard"]) is not int or
                                 packet["wizard"] != 1 or type(packet["connector"]) is not str or
                                 not CONNECTOR_VERSION.fullmatch(packet["connector"])):
                             raise ValueError()
+                        if "catalogue" in packet:
+                            if not self.cfg.wizard_secret or type(packet["catalogue"]) is not int or packet["catalogue"] != 1:
+                                raise ValueError()
+                            self.catalogue = True
                         if "wizardArtwork" in packet:
                             if (not self.cfg.wizard_secret or type(packet["wizardArtwork"]) is not int or
                                     packet["wizardArtwork"] != 1):
@@ -1549,7 +1599,10 @@ class WorldSession:
                 if self.wizard and self.wizard.reader:
                     invalid.append(self.wizard.detach())
                 self.gm = self.connector = self.wizard = None
-                self.artwork = False
+                self.artwork = self.catalogue = False
+                for done, _ in self.queries.values():
+                    if not done.done():
+                        done.set_result(None)
                 self.recorder = None
                 await self.replace_roster({})
             else:
@@ -1583,7 +1636,7 @@ class WorldSession:
 
 class Relay:
     # Hosted ingress can check support before forwarding a browser request.
-    BROWSER_PATHS = ("/v1/browser-events", "/v2/browser-choices", "/v2/browser-wizard", "/v2/browser-library")
+    BROWSER_PATHS = ("/v2/browser-catalogue", "/v1/browser-events", "/v2/browser-choices", "/v2/browser-wizard", "/v2/browser-library")
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1883,10 +1936,11 @@ class Relay:
             raise web.HTTPForbidden()
         if self.pending >= 64:
             raise limited(5)
+        catalogue = request.path == "/v2/browser-catalogue"
         wizard = request.path == "/v2/browser-wizard"
         choices = request.path == "/v2/browser-choices"
         # A full compendium UUID can exceed the 256-byte authentication cap.
-        limit = 32768 if wizard else 512 if request.path == "/v2/browser-library" else 256
+        limit = 2048 if catalogue else 32768 if wizard else 512 if request.path == "/v2/browser-library" else 256
         ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=limit, timeout=2)
         try:
             self.pending += 1
@@ -1894,11 +1948,16 @@ class Relay:
                 await ws.prepare(request)
                 self.sockets.add(ws)
                 frame = await ws.receive_str(timeout=5)
-                if len(frame.encode()) > (384 if wizard else 256):
+                if len(frame.encode()) > (384 if wizard or catalogue else 256):
                     raise ValueError()
                 auth = json.loads(frame)
             finally:
                 self.pending -= 1
+            if catalogue:
+                if type(auth) is not dict or not valid_id(auth.get("world")) or auth["world"] not in self.worlds:
+                    raise ValueError()
+                await self.worlds[auth["world"]].query(ws, auth)
+                return ws
             if wizard and type(auth) is dict and "proof" in auth:
                 if not valid_id(auth.get("world")) or auth["world"] not in self.worlds:
                     raise ValueError()

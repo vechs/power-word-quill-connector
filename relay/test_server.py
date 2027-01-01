@@ -435,6 +435,30 @@ class Session(RelayFixture):
             await client.send_json(auth)
             self.assertEqual((await client.receive(timeout=2)).data, 1008)
 
+    async def test_signed_wizard_catalogue_is_separate_single_use_read(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1,"connector":"1.2.3","catalogue":1})
+        wire = json.dumps({"op":"open","scope":ONE})
+        auth = self.signed(wire)
+        async def rejected(path, credential):
+            async with self.client.ws_connect(path, origin=PORTAL) as client:
+                await client.send_json(credential)
+                self.assertEqual((await client.receive(timeout=2)).data, 1008)
+        path = "/v2/browser-catalogue"
+        await rejected(path, auth)
+        message = "pwq-catalogue-v1:game:{expires}:{nonce}:{digest}".format(**auth)
+        auth["proof"] = hmac.new(WIZARD_KEY.encode(), message.encode(), sha256).hexdigest()
+        await rejected("/v2/browser-wizard", auth)
+        async with self.client.ws_connect(path, origin=PORTAL) as client:
+            await client.send_json(auth)
+            await client.send_str(wire)
+            packet = await gm.receive_json(timeout=2)
+            self.assertEqual(packet["request"], json.loads(wire))
+            for last, chunk in [(False, '{"ok":'), (True, 'true}')]:
+                await gm.send_json(dict(library=2, catalogue=1, nonce=packet["nonce"], chunk=chunk, last=last))
+            self.assertEqual(await client.receive_json(timeout=2), {"ok":True})
+        await rejected(path, auth)
+
     async def test_signed_wizard_artwork_requires_matching_origin_and_capability(self):
         gm = await self.roster()
         await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1})
