@@ -770,17 +770,30 @@ async function journalMap(src, signal) {
   } catch { /* Unsupported or unavailable artwork leaves the reference usable. */ }
 }
 
+// Rendering a packaged scene to PNG would copy its artwork to the relay.
+// Check the source fields on all layers both before and after rendering.
+function worldScene(scene) {
+  const local = src => !src || (typeof src === "string" &&
+    src.replace(/^\//,"").startsWith("worlds/" + game.world.id + "/") &&
+    src.split("/").every(part => !part || /^[a-zA-Z0-9_-](?:[a-zA-Z0-9_. -]|%20)*$/.test(part)));
+  const rows = group => Array.from(group?.values?.() ?? group ?? []);
+  const image = field => local(typeof field === "object" ? field?.src : field);
+  const layer = row => image(row.background) && image(row.foreground) && image(row.texture) &&
+    image(row.ring?.subject?.texture);
+  return layer(scene) && [scene.tiles,scene.tokens,scene.levels].every(group => rows(group).every(layer));
+}
+
 async function sceneMap(scene, level) {
   const { sceneWidth: w, sceneHeight: h } = scene.dimensions ?? {};
   if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1 || !scene.createThumbnail) return;
   try {
     for (const bound of [1024, 340]) {
-      if (!fullGM() || !permitted(scene, true) ||
+      if (!worldScene(scene) || !fullGM() || !permitted(scene, true) ||
           (level && !scene.availableLevels?.has(level))) return;
       const scale = Math.min(1, bound / Math.max(w, h));
       const { thumb } = await scene.createThumbnail({ format: "image/png", ...(level ? { level } : {}),
         width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
-      if (!thumb?.startsWith("data:image/png;base64,")) return;
+      if (!worldScene(scene) || !thumb?.startsWith("data:image/png;base64,")) return;
       const png = thumbnailPng(thumb);
       if (png) return png;
     }

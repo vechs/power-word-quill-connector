@@ -365,7 +365,7 @@ An approved PWQ upload takes priority. Use the paired GM workflow with an update
 
 For new NPCs without an upload, the connector checks for a unique exact name among eligible [Foundry compendium art mappings](https://foundryvtt.com/api/v14/classes/foundry.helpers.media.CompendiumArt.html) and PF2e pack mappings. The fallback checks locally installed Paizo token gallery catalogues on active modules. Keep the original NPC name to use exact matching. Missing, ambiguous or unavailable artwork leaves Foundry’s defaults in place. Premium art stays in Foundry.
 
-A supplied token keeps its existing framing. For a portrait alone, active [Tokenizer 2](https://docs.ddb.mrprimate.co.uk/docs/tokenizer-2/api) takes precedence and applies a dynamic ring. Otherwise the connector can use [Tokenizer](https://github.com/MrPrimate/tokenizer#calling-tokenizer) with its automatic frame. With neither module available, the portrait doubles as the prototype token. A failed token operation can leave an NPC in place. Inspect the sheet before continuing.
+A supplied token keeps its existing framing. The connector never sends catalogue portraits through Tokenizer. For an uploaded portrait alone, active [Tokenizer 2](https://docs.ddb.mrprimate.co.uk/docs/tokenizer-2/api) takes precedence and applies a dynamic ring. Otherwise the connector can use [Tokenizer](https://github.com/MrPrimate/tokenizer#calling-tokenizer) with its automatic frame. With neither module available, the portrait doubles as the prototype token. A failed token operation can leave an NPC in place. Inspect the sheet before continuing.
 
 Each item or feature can have up to 32 rules. NPC feature lists and trait lists allow up to 256 entries each. The draft must fit within 30,000 UTF-8 bytes of compact JSON and the whole message within 32 KiB. Omit empty optional lists. If the limits are exceeded, the proposal is rejected in full.
 
@@ -470,3 +470,9 @@ See [Disposable Foundry v14 acceptance](tests/acceptance/README.md) for the offl
 Run `python3 tests/bench-relay.py` for the CI soak or add `--players 4 --cycles 30 --rounds 500` for 120,000 events. Two ephemeral loopback worlds use matching player IDs and separate rotating grants. The benchmark checks event isolation, chunked library replies, invalidation ordering, roster revocation, socket shutdown and refusal of retired credentials. Only the disposable configuration raises handshake limits. A synthetic HTTP responder stands in for Foundry. The separate HTTPS suite covers TLS.
 
 Batch timings include all players and every tenth batch also reads the private directories. Python allocation counts include clients, relay and the last minute of authentication history. Peak RSS is for the combined process. Compare like runtimes and sample sizes. CI fails on incorrect routing or lifecycle behaviour, with no machine-specific time or memory thresholds.
+
+### Game content and artwork
+
+A new wizard creation can carry reviewed publication and licence notices. Check the attribution in the approval prompt. Source credits are saved in connector flags and rendered in NPC GM notes, item descriptions or the encounter journal. Reusing an existing item leaves it unchanged. If either endpoint rejects the payload, upgrade both before trying again. Never remove notices to fit the size limit.
+
+Pack portraits and tokens are referenced inside Foundry only. Scene previews skip non-world backgrounds, foregrounds, tiles and token textures. Operators and GMs remain responsible for checking the rights to artwork copied into world folders.
