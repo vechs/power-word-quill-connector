@@ -1405,7 +1405,7 @@ class WorldSession:
             raise ValueError()
         request = json.loads(wire)
         if (gm is not self.gm or not self.catalogue or type(request) is not dict or
-                request.get("op") not in ("open", "search", "read", "close") or
+                request.get("op") not in ("open", "search", "read", "verify", "close") or
                 type(request.get("scope")) is not str or not HEX.fullmatch(request["scope"]) or
                 len(self.queries) >= 4):
             raise ValueError()

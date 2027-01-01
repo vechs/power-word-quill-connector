@@ -63,7 +63,7 @@ Accept an integer zero for a free action or the exact string `reaction` for a re
 
 Keep PF2e treasure, action and encounter link choices local to the GM review. Require a second exact approval and recheck the same eligible world actors, levels, names and grants before creating a document or an encounter set. Never infer encounter actor identities from names or accept user-supplied enrichers. Resolve typed wizard item references only in the active GM client. Require visible, identified sources in authorised world and enabled pack indexes. Load only matched items. Keep raw UUIDs out of the wire format. Recheck permissions and revisions after review and verify embedded spell locations and preparations after creation. Exercise `node --test tests/wizard-lookup.test.mjs tests/wizard-items.test.mjs`. For the optional v14 regression, set `PWQ_PF2E_SOURCE` to a local checkout and `PWQ_PF2E_CACHE` to its matching PWQ index and run `node --test tests/wizard-source.test.mjs`. Never commit either fixture. Use the exact PWQ Exports root for the document type, colour only new roots and never move existing documents. Exercise `node --test tests/wizard.test.mjs` before manual disposable world acceptance.
 
-Keep browser authentication exactly `{world,token}` except for signed proposals on the wizard route. Never accept wizard grants on other endpoints. Advertise `directory:1` in the player library ready response. Gate rich browser reads on a client list with `cursor:1`. Only project inert styles and links to the current grant, including in table cells. Never forward href targets, hidden UUIDs or unvalidated blocks.
+Keep browser authentication exactly `{world,token}` except for signed proposals on the wizard route and separately signed catalogue reads on their dedicated route. Never accept wizard grants on other endpoints. Advertise `directory:1` in the player library ready response. Gate rich browser reads on a client list with `cursor:1`. Only project inert styles and links to the current grant, including in table cells. Never forward href targets, hidden UUIDs or unvalidated blocks.
 
 ## Owlbear Rodeo
 
@@ -86,3 +86,10 @@ Refresh the attached document collections after a reviewed write, including part
 Negotiate wizard artwork only for signed review. Bind the temporary HTTPS path to the relay-approved origin and verify bounded PNG data, dimensions and digest before local preview. Keep temporary URLs out of documents, logs and UI. Never upload before approval, change a reused document, copy licensed gallery images to PWQ, or retry after an uncertain write. Check optional package access again before creation and scope Tokenizer to the newly created Actor. Run `node --test tests/wizard-art.test.mjs tests/login.test.mjs`.
 
 Keep wizard attribution inert and intact in both the human-readable document and connector flags. Never send package artwork to the relay or Tokenizer. Test scene texture exclusions and all three export types.
+
+Keep negotiated PF2e catalogue reads isolated on `/v2/browser-catalogue` with the
+`pwq-catalogue-v1` signing domain. Never accept a creation grant, player key or
+offline snapshot for catalogue access. Recheck the active GM and pack, expire
+selections and keep each read to one reviewed page or document. Re-run
+`node --test tests/packs.test.mjs` and the relay suite. Check the PWQ
+`tests/server/catalogue_parity.py` fixture before changing projection fields.

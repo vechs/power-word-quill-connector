@@ -31,11 +31,13 @@ function summary(entry, name, source) {
   if (!title || !identified(entry)) return;
   const npc = entry.type==="npc", component=pf2eKind(entry);
   if (!npc && !component && !["spell","feat","ancestry","class","background","heritage"].includes(entry.type)) return;
-  const system = entry.system ?? {}, book = system.details?.publication ?? system.publication;
-  const level = system.details?.level?.value;
+  const system = entry._source?.system ?? entry.system ?? {}, book = system.details?.publication ?? system.publication;
+  const base = system.details?.level?.value, adjustment=system.attributes?.adjustment;
+  const level = Number.isInteger(base) ? base+(adjustment==="elite" ? (base<1?2:1) :
+    adjustment==="weak" ? (base===1?-2:-1) : 0) : undefined;
   return {title, pack:source.title, publication:clean(book?.title,160)||source.title,
     ...(typeof book?.remaster==="boolean" ? {remaster:book.remaster}:{}),
-    ...(npc && Number.isInteger(level) ? {level:level+({elite:1,weak:-1}[system.attributes?.adjustment]??0)}:{}),
+    ...(npc && Number.isInteger(level) ? {level}:{}),
     component, kind:npc?"monster":entry.type==="equipment"?"item":"reference", subtype:entry.type};
 }
 export class Catalogue {
@@ -67,6 +69,7 @@ export class Catalogue {
           if (src.pack ? [doc?.collection,doc?.pack,doc?.parent?.pack].includes(src.id) :
             !doc?.pack && !doc?.parent?.pack) {
             src.rows=null;
+            this.current.rows=null;
             ++this.version;
           }
         }
@@ -80,6 +83,7 @@ export class Catalogue {
     }
   }
   async index(state) {
+    if (state.rows) return state.rows;
     const version=this.version;
     let count=0;
     for (const src of state.sources) {
@@ -92,23 +96,52 @@ export class Catalogue {
           const name=src.pack ? catalogueEntry(src.pack,info,entry) : catalogueDocument(entry);
           const row=name && summary(entry,name,src);
           if (row) rows.push({src,id:entry._id??entry.id,row});
-          if (count+rows.length>40000) throw Error();
+          if (count+rows.length>40000) { this.clear(); throw Error(); }
         }
         if (version!==this.version) throw Error();
         src.rows=rows;
       }
       count+=src.rows.length;
-      if (count>40000) throw Error();
+      if (count>40000) { this.clear(); throw Error(); }
     }
     this.check(state);
-    return state.sources.flatMap(src=>src.rows);
+    state.rows=state.sources.flatMap(src=>src.rows);
+    return state.rows;
+  }
+  // Resolve labels on explicit component searches. Keep skill values, journals,
+  // descriptions and the documents containing the terms out of this response.
+  async labels(state,rows,version,q) {
+    const key={traits:"system.traits.value",languages:"system.details.languages.value",skills:"system.skills"}[q.component];
+    for (const {pack} of state.sources) {
+      if (pack && (q.component==="traits"||pack.documentName==="Actor")) await pack.getIndex({fields:[key]});
+      this.check(state);
+      if (version!==this.version) throw Error();
+    }
+    const seen=new Set(),templates=[],needle=q.q.trim().toLowerCase();
+    let skip=q.page*20;
+    for (const [handle,{src,id,row}] of rows.entries()){
+      const doc=src.pack ? src.pack.index.get(id) : game[src.id].get(id);
+      const s=doc?._source?.system ?? doc?.system;
+      const terms=q.component==="skills"?Object.keys(s?.skills??{}):
+        q.component==="languages"?s?.details?.languages?.value:s?.traits?.value;
+      if (!Array.isArray(terms)) continue;
+      for (const term of terms){
+        const title=clean(term);
+        if (!title || !title.toLowerCase().includes(needle) || seen.has(title.toLowerCase())) continue;
+        seen.add(title.toLowerCase());
+        if (skip-->0) continue;
+        if (templates.length===20) return {templates,page:q.page,more:true};
+        templates.push({title,publication:row.publication,pack:row.pack,handle,version,component:q.component});
+      }
+    }
+    return {templates,page:q.page,more:false};
   }
   async query(q) {
     if (!this.valid() || !/^[0-9a-f]{64}$/.test(q.scope)) throw Error();
     if (q.op==="open") {
-      const version=this.version;
+      const version=this.version,deadline=Date.now()+85000;
       const approval=await this.prompt(available(),q.scope);
-      if (!approval?.selected?.length || version!==this.version || !this.valid()) throw Error();
+      if (Date.now()>deadline || !approval?.selected?.length || version!==this.version || !this.valid()) throw Error();
       this.clear();
       const state=this.current={scope:q.scope,lease:crypto.randomUUID(),until:Date.now()+300000,
         sources:approval.selected,prose:approval.prose};
@@ -122,9 +155,12 @@ export class Catalogue {
     if (state.scope!==q.scope || state.lease!==q.lease) throw Error();
     if (q.op==="close") { this.clear(); return {closed:true}; }
     const rows=await this.index(state);
+    this.check(state);
+    if (rows!==state.rows) throw Error();
     const version=this.version;
     if (q.op==="search") {
       if (!Number.isInteger(q.page) || q.page<0 || q.page>=2000 || typeof q.q!=="string" || q.q.length>150) throw Error();
+      if (["traits","languages","skills"].includes(q.component)) return this.labels(state,rows,version,q);
       const needle=q.q.trim().toLowerCase(), matches=[];
       let skip=q.page*20;
       for (const [handle,{row}] of rows.entries()) {
@@ -136,8 +172,12 @@ export class Catalogue {
       }
       return {templates:matches.slice(0,20),page:q.page,more:matches.length>20};
     }
-    if (q.op!=="read" || q.version!==version || !Number.isInteger(q.handle)) throw Error();
+    if (!["read","verify"].includes(q.op) || q.version!==version || !Number.isInteger(q.handle)) throw Error();
     const {src,id,row}=rows[q.handle];
+    const entry=src.pack ? src.pack.index.get(id) : game[src.id].get(id);
+    const name=src.pack ? catalogueEntry(src.pack,cataloguePack(src.pack),entry) : catalogueDocument(entry);
+    if (!name || JSON.stringify(summary(entry,name,src))!==JSON.stringify(row)) throw Error();
+    if (q.op==="verify") return {current:true};
     const doc=src.pack ? await src.pack.getDocument(id) : game[src.id].get(id);
     this.check(state);
     if (this.version!==version || doc?.id!==id || !catalogueDocument(doc) ||
