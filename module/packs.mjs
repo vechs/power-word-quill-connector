@@ -1,6 +1,6 @@
 // Compendiums are independent of the world directory. Foundry owns the
 // lightweight indexes. Never fetch a document to enumerate a pack or link.
-import { actorDetails, bookOrder, permanentObserver, digest, enrich, fullGM, identified, itemBody, readPage, journalView, label, resolveLink } from "./library.mjs";
+import { actorDetails, bookOrder, permanentObserver, digest, enrich, fullGM, identified, pf2eKind, itemBody, readPage, journalView, label, resolveLink } from "./library.mjs";
 
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -99,7 +99,7 @@ function version(row, time) {
   return JSON.stringify([row.uuid, row.name, row.parent, row.access, time]);
 }
 
-function project(pack, info, gm, after) {
+function project(pack, info, gm, after, pf2e) {
   let skipping = !!after;
   const docs = [], versions = [], times = [];
   const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
@@ -112,10 +112,17 @@ function project(pack, info, gm, after) {
       skipping = row.uuid !== after;
       continue;
     }
-    // Only three fields vary within a pack. UUIDs and access levels are
+    // UUIDs, component kinds and access levels are
     // restricted ASCII. Include the 64-byte revision and a separator, and
     // use the actual escaped UTF-8 size for all other kinds of title.
     fixedBytes ??= encoder.encode(JSON.stringify({ ...row, uuid: "", access: "", name: "" })).length + 65;
+    if (pf2e) {
+      const family = pf2eKind(entry);
+      if (family) {
+        row.pf2eKind = family;
+        bytes += ',"pf2eKind":""'.length + family.length;
+      }
+    }
     const title = JSON.stringify(row.name);
     const titleBytes = /[^\x00-\x7f]/.test(title) ? encoder.encode(title).length : title.length;
     bytes += fixedBytes + row.uuid.length + row.access.length + titleBytes - 2; // Empty quotes already counted.
@@ -128,8 +135,11 @@ function project(pack, info, gm, after) {
     times.push(time);
     versions.push(version(row, time));
   }
-  const input = JSON.stringify([game.world.id, game.user.id, gm, info, versions, truncated]);
-  return { input, versions, times, docs, truncated, after };
+  const fields = [game.world.id, game.user.id, gm, info, versions, truncated];
+  // Component families change the list only, never the revision of a body.
+  if (pf2e) fields.push(docs.map(row => row.pf2eKind));
+  const input = JSON.stringify(fields);
+  return { input, versions, times, docs, truncated, after, pf2e };
 }
 
 // An async digest can cross a grant, identity, ordering or identification
@@ -137,7 +147,7 @@ function project(pack, info, gm, after) {
 // copy of the full directory. Truncated packs need their byte boundary checked.
 function stillMatches(pack, info, gm, projection) {
   if (projection.truncated || projection.after) {
-    return project(pack, info, gm, projection.after).input === projection.input;
+    return project(pack, info, gm, projection.after, projection.pf2e).input === projection.input;
   }
   const ownsPack = granted(pack, gm, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
   let i = 0;
@@ -147,6 +157,7 @@ function stillMatches(pack, info, gm, projection) {
     if (!row) continue;
     const previous = projection.docs[i];
     if (row.uuid !== previous?.uuid || row.name !== previous.name || row.parent !== previous.parent ||
+        (projection.pf2e && pf2eKind(entry) !== previous.pf2eKind) ||
         row.access !== previous.access || modifiedTime(entry) !== projection.times[i]) return false;
     i++;
   }
@@ -246,7 +257,7 @@ function journal(doc, gm, rich, view, resolve, layout, paged, ordinal) {
 }
 
 export async function inspectPack(gm, request, opened, rich = true, active = () => true,
-    { indexes, layout = false, snapshot = false, bookPages = false, directory } = {}) {
+    { indexes, layout = false, snapshot = false, bookPages = false, directory, pf2e = false } = {}) {
   // Detach first. A denied or interrupted directory read must release the
   // old projection, and offline snapshots cannot consume the live page.
   const previous = indexes && !snapshot && recentHashes.get(indexes);
@@ -268,7 +279,9 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
     return fresh?.id === id && fresh.kind === info.kind && fresh.name === info.name;
   };
 
+  const kinds = pf2e && gm && fullGM() && !target && !snapshot && info.kind === "item" && game.system?.id === "pf2e";
   const fields = ["name", "ownership", "_stats.modifiedTime"];
+  if (kinds) fields.push("type", "system.actionType.value");
   if (info.kind === "item") fields.push("system.identified", "system.identification.status");
   // Live and background reads can use Foundry's current index after a
   // complete projection. Remember only object identity, never a grant.
@@ -280,7 +293,7 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
 
   const populated = pack.index;
   if (!target) {
-    const projection = project(pack, info, gm, directory?.after);
+    const projection = project(pack, info, gm, directory?.after, kinds);
     const { versions, docs, truncated } = projection;
     if (directory?.after && !docs.length) return denied();
     if (directory && truncated) directory.more = docs.at(-1)?.uuid;

@@ -783,7 +783,20 @@ async function sceneMap(scene, level) {
   } catch { /* Missing textures and unavailable WebGL leave the pins usable. */ }
 }
 
-async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, categories, previewSignal, roots = uuid && [rootOf(uuid)] }) {
+// Only the component family may leave Foundry. Never send item source data,
+// rules, identifiers for automation, or arbitrary system-specific type strings.
+export function pf2eKind(item) {
+  if (game.system?.id !== "pf2e" || !identified(item)) return;
+  switch (item.type) {
+    case "action": return item.system?.actionType?.value === "passive" ? "passives" : "actions";
+    case "effect": return "effects";
+    case "melee": return "attacks";
+    case "armor": case "weapon": case "shield": case "consumable": case "equipment":
+    case "treasure": case "backpack": case "book": case "ammo": return "items";
+  }
+}
+
+async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened, snapshot, directory, categories, pf2e, previewSignal, roots = uuid && [rootOf(uuid)] }) {
   const players = gm && (!uuid || uuid.startsWith("JournalEntry.")) ? recipients().slice(0, 256) : [];
   const rows = new Map(), writable = new WeakMap();
   const limit = opened ? SYNC_BYTES : LIST_BYTES;
@@ -834,6 +847,10 @@ async function inspect(gm, revision, { uuid, rich, layout, levels, level, opened
     const access = doc.testUserPermission(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ? "owner" : "observer";
     const row = { uuid: doc.uuid, kind, name, parent, access, managed: !!audience,
       audience: audience ?? [], revision: "", links: [] };
+    if (pf2e && kind === "item") {
+      const family = pf2eKind(doc);
+      if (family) row.pf2eKind = family;
+    }
     // Reserve room for revisions, links, player names and framing.
     if (!uuid) bytes += encoder.encode(JSON.stringify(row)).length + 98;
     if (!uuid && (bytes > limit || rows.size >= LIST_ROWS)) {
@@ -1350,7 +1367,7 @@ export class Library {
     this.socket.send(JSON.stringify({ library: 2, session: this.session, ...payload }));
   }
 
-  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages, directoryCursor, journalPreview }) {
+  async handle({ session, request, close, rich, sync, snapshot, layout, levels, wizard, bookPages, directoryCursor, journalPreview, pf2eKinds }) {
     if (!this.valid()) return this.socket.close();
     if (close) {
       if (session === this.session) this.close();
@@ -1386,6 +1403,7 @@ export class Library {
       (request.op === "read" && typeof request.uuid === "string" && request.uuid.startsWith("Compendium.")));
     const paged = extended && bookPages === 1 && pack && request.op === "read";
     const sceneLevels = extended && this.gm && levels === 1 && reading && request.uuid.startsWith("Scene.");
+    const pf2e = pf2eKinds === 1 && this.gm && fullGM() && !snapshot && !wizard && request.op !== "read";
     const categories = directoryCursor === 1 && !snapshot && !wizard;
     const scope = pack ? "pack" : "list";
     const directory = directoryCursor === 1 && !snapshot && !wizard &&
@@ -1412,20 +1430,20 @@ export class Library {
       else if (pack) {
         // Commit navigation only after the epoch and response size checks.
         response = await inspectPack(this.gm, request, this.opened, rich === 1, active,
-          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended, bookPages: paged, directory });
+          { indexes: this.packIndexes ??= new WeakMap(), snapshot: snapshot === 1, layout: extended, bookPages: paged, directory, pf2e });
         if (signal.aborted) return;
         this.flushVisibility();
       } else if (request.op === "list" || reading || syncing) {
         if (syncing && this.snapshot && request.since === this.seq) {
           const roots = new Set(Array.from(this.dirty, rootOf));
-          const part = await inspect(this.gm, revision, { roots, opened: this.opened, categories });
+          const part = await inspect(this.gm, revision, { roots, opened: this.opened, categories, pf2e });
           if (signal.aborted) return;
           if (this.epoch !== epoch) throw Error();
           delta = changes(this.snapshot, roots, this.dirty, part, this.seq);
         }
         response = delta?.response ?? await inspect(this.gm, revision,
           { uuid: reading ? request.uuid : undefined, rich: rich === 1, layout: extended,
-            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory, categories,
+            levels: sceneLevels, level: request.level, opened: this.opened, snapshot, directory, categories, pf2e,
             previewSignal:journalPreview === 1 ? signal : undefined });
         if (signal.aborted) return;
         if (this.incremental && response.op === "list") {

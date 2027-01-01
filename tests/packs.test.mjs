@@ -662,3 +662,25 @@ test("in-place reader identity changes cancel delayed document and index reads",
   game.user.id = "next";
   assert.deepEqual(await detail, denied);
 });
+
+test("PF2e GM families use a narrow index with exact list revision and no offline or player projection", async () => {
+  for (const user of [gm, player]) {
+    const { add, calls, game, opened } = setup(user);
+    game.system = { id:"pf2e" };
+    const { list, pack, addDoc } = add();
+    addDoc("strike", "Snap", {type:"melee"});
+    addDoc("shell", "Shell", {type:"action", system:{actionType:{value:"passive"}}});
+    addDoc("frost", "Frost", {type:"effect"});
+    const project = options => inspectPack(user.isGM, list, opened, true, () => true, options);
+    const typed = await project({pf2e:true});
+    assert.deepEqual(typed.docs.map(row => row.pf2eKind), user === gm ?
+      ["attacks", "passives", "effects"] : [undefined, undefined, undefined]);
+    assert.equal(calls[0][1].includes("system.actionType.value"), user === gm);
+    pack.index.get("shell").system.actionType.value = "action";
+    if (user === gm) assert.notEqual((await project({pf2e:true})).revision, typed.revision);
+    for (const opts of [{pf2e:true, snapshot:true}, {}]) {
+      assert.ok((await project(opts)).docs.every(row => !("pf2eKind" in row)));
+    }
+    assert.ok(calls.every(([, fields]) => Array.isArray(fields)));
+  }
+});

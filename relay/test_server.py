@@ -325,6 +325,86 @@ class Session(RelayFixture):
             await gm.send_json({"players": []})
             self.assertEqual((await viewer.receive(timeout=2)).data, 1008)
 
+    async def test_browser_choices_exposes_one_label_list_and_invalidates(self):
+        route = "/v2/browser-choices"
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as denied:
+            await self.client.ws_connect(route, origin=ORIGIN)
+        self.assertEqual(denied.exception.status, 403)
+        gm = await self.roster()
+        publisher = await self.connect(await self.ticket("player", "a", ONE))
+        await publisher.receive_json(timeout=2)
+        await publisher.send_json({"library": 2, "enable": True})
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        auth = {"world": "game", "token": THREE}
+        for invalid in [dict(auth, world="wrong"), dict(auth, token=ONE), dict(auth, token=GM)]:
+            async with self.client.ws_connect(route, origin=PORTAL) as client:
+                await client.send_json(invalid)
+                self.assertEqual((await client.receive(timeout=2)).data, 1008)
+        for command in [{"op": "read", "uuid": "Item.shell"}, {"op": "wizard"}, {"op": "list"}]:
+            async with self.client.ws_connect(route, origin=PORTAL) as client:
+                await client.send_json(auth)
+                self.assertEqual(await client.receive_json(timeout=2), {"op": "ready"})
+                await client.send_json(command)
+                if command == {"op": "list"}:
+                    packet = await gm.receive_json(timeout=2)
+                    self.assertEqual(packet["pf2eKinds"], 1)
+                    self.assertEqual(packet["request"], command)
+                    row = dict(uuid="Actor.crab.Item.shell", kind="item", name="Shell", parent="Crab",
+                               access="owner", revision=ONE, links=[], managed=False, audience=[])
+                    answer = dict(op="list", world="game", user="gm", name="Coast", gm=True, players=[],
+                                  docs=[dict(row, pf2eKind="passives"), dict(row, uuid="Item.other")], truncated=False)
+                    envelope = {"library": 2, "session": packet["session"]}
+                    await gm.send_json(dict(envelope, chunk=json.dumps(answer), last=True))
+                    self.assertEqual(await client.receive_json(timeout=2),
+                                     dict(op="choices", choices=[dict(name="Shell", pf2eKind="passives")], truncated=False))
+                    await gm.send_json(dict(envelope, invalidate=True))
+                    self.assertEqual(await client.receive_json(timeout=2), {"op": "invalidate"})
+                    await client.send_json(command)
+                self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+                packet = await gm.receive_json(timeout=2)
+                self.assertTrue(packet["close"])
+
+    async def test_live_gm_inventory_requires_sync_and_explicit_header(self):
+        gm = await self.roster()
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library": 2, "enable": verifier})
+        for sync, opted_in in ((False, True), (True, False), (True, True)):
+            headers = {**bearer(THREE), "X-Call-Notes-Protocol": "2"}
+            if sync:
+                headers["X-PWQ-Library"] = "sync1"
+            if opted_in:
+                headers["X-PWQ-PF2e-Kinds"] = "1"
+            async with self.client.ws_connect("/v2/library", headers=headers) as reader:
+                await reader.send_json({"op": "list"})
+                packet = await gm.receive_json(timeout=2)
+                self.assertEqual("pf2eKinds" in packet, sync and opted_in)
+                row = dict(uuid="Item.shell", kind="item", name="Shell", parent="", access="owner",
+                           revision=ONE, links=[], managed=False, audience=[])
+                if sync and opted_in:
+                    row["pf2eKind"] = "items"
+                answer = dict(op="list", world="game", user="gm", name="Coast", gm=True, players=[],
+                              docs=[row], truncated=False)
+                await gm.send_json({"library": 2, "session": packet["session"],
+                                    "chunk": json.dumps(answer), "last": True})
+                self.assertEqual(await reader.receive_json(timeout=2), answer)
+            self.assertTrue((await gm.receive_json(timeout=2))["close"])
+
+    def test_pf2e_inventory_requires_live_negotiated_gm_directory(self):
+        row = dict(uuid="Item.shell", kind="item", name="Shell", parent="", pf2eKind="items",
+                   access="owner", revision=ONE, links=[], managed=False, audience=[])
+        self.assertTrue(valid_document(row, True, pf2e=True))
+        self.assertFalse(valid_document(row, False, pf2e=True))
+        self.assertFalse(valid_document(row, True))
+        self.assertFalse(valid_document(dict(row, pf2eKind="macro"), True, pf2e=True))
+        self.assertFalse(valid_document(dict(row, kind="actor", uuid="Actor.npc"), True, pf2e=True))
+        pack = dict(op="pack", pack="guide.items", revision=ONE, unchanged=False, truncated=False,
+                    docs=[dict(row, uuid="Compendium.guide.items.Item.shell")])
+        request = dict(op="pack", pack="guide.items", pf2eKinds=True)
+        self.assertTrue(valid_response(pack, request, "game", "gm", True, True))
+        self.assertFalse(valid_response(pack, dict(request, snapshot=True), "game", "gm", True, True))
+        self.assertFalse(valid_response(pack, request, "game", "a", False, True))
+
     async def test_browser_wizard_gm_only_single_review_no_directory(self):
         route = "/v2/browser-wizard"
         with self.assertRaises(aiohttp.WSServerHandshakeError) as denied:
@@ -375,10 +455,39 @@ class Session(RelayFixture):
         monster = dict(kind="monster", level=1, hp=10, ac=12, speed=20, attack=4, perception=3,
                        fortitude=3, reflex=2, will=1, strike="Bite", damage="1d4", damage_type="piercing")
         action = dict(name="Dazzle", cost=2, description="Flash")
-        self.assertTrue(valid(**monster, actions=[action] * 3))
-        for bad in ([], None, [action]*4, [dict(action, cost=True)], [dict(action, flags={})],
+        self.assertTrue(valid(**monster, actions=[action] * 8))
+        for bad in ([], None, [action]*9, [dict(action, cost=True)], [dict(action, flags={})],
                     [dict(action, description="@UUID[Actor.X]")], [dict(action, description="x"*501)]):
             self.assertFalse(valid(**monster, actions=bad))
+
+    def test_wizard_permits_only_numeric_pf2e_rules_and_typed_components(self):
+        def valid(draft):
+            return valid_wizard(dict(op="wizard", draft=dict(system="pf2e", name="Crab", description="", **draft)))
+
+        bonus = dict(key="FlatModifier", selector="ac", type="status", value=-1)
+        resistance = dict(key="Resistance", type="fire", value=2)
+        weakness = dict(key="Weakness", type="cold", value=1)
+        feature = dict(name="Scales", description="", rules=[bonus, resistance, weakness])
+        item = dict(kind="item", level=1, price_gp=3, bulk="L", rarity="common", traits=["magical"], rules=[bonus])
+        attack = dict(name="Claw", attack=2, damage="2d6+3", damage_type="slashing")
+        monster = dict(kind="monster", level=1, hp=10, ac=12, speed=20, attack=4, perception=3,
+                       fortitude=3, reflex=2, will=1, strike="Bite", damage="1d4", damage_type="piercing",
+                       traits=["aquatic"], adjustment="weak", languages=["Common"], attacks=[attack],
+                       skills=[dict(name="Athletics", modifier=5)], actions=[dict(feature, description="Hit", cost=1)],
+                       items=[feature], passives=[feature], effects=[feature])
+        self.assertTrue(valid(item))
+        self.assertTrue(valid(monster))
+        for bad in ([], [bonus] * 7, [{}], [dict(bonus, value=0)], [dict(bonus, value=True)],
+                    [dict(bonus, value="@actor.level")], [dict(bonus, selector="all")], [dict(bonus, predicate=[])],
+                    [dict(bonus, key="GrantItem")], [dict(resistance, value=51)], [dict(weakness, type="custom")]):
+            self.assertFalse(valid(dict(item, rules=bad)))
+            for field in ("actions", "passives", "items", "effects"):
+                self.assertFalse(valid(dict(monster, **{field: [dict(monster[field][0], rules=bad)]})))
+        for override in [dict(adjustment="strong"), dict(skills=[dict(name="Roll", modifier=61)]),
+                         dict(languages=["Common"] * 17), dict(traits=[{"name": "aquatic"}]),
+                         dict(attacks=[dict(attack, damage="1d6+@mod")]), dict(items=[dict(feature, uuid="Item.x")]),
+                         dict(passives=[dict(feature, description="@UUID[Item.X]")]), dict(effects=[feature] * 9)]:
+            self.assertFalse(valid(dict(monster, **override)))
 
     def test_wizard_accepts_only_bounded_pf2e_records(self):
         shared = {"name": "Crab", "description": "Hides\non the rocks.", "system": "pf2e"}

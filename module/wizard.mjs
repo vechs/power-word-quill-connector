@@ -1,7 +1,8 @@
 import { placementOptions, stageEncounter, notifyStage } from "./staging.mjs";
 // This module projects a closed schema. Never spread a proposal into a Document.
-const exact = (obj, fields) => obj && typeof obj === "object" && !Array.isArray(obj) &&
-  Object.keys(obj).length === fields.length && fields.every(key => Object.hasOwn(obj, key));
+const exact = (obj, fields, optional = []) => obj && typeof obj === "object" && !Array.isArray(obj) &&
+  Object.keys(obj).every(key => fields.includes(key) || optional.includes(key)) &&
+  fields.every(key => Object.hasOwn(obj, key));
 const integer = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
 const common = ["system", "kind", "name", "description"];
 const modifiers = ["fortitude", "reflex", "will", "perception", "attack"];
@@ -14,34 +15,60 @@ function plain(text, description = false) {
   return description ? size <= 3000 : size > 0 && size <= 80 && text.trim() === text;
 }
 
+const damageTypes = ["slashing", "piercing", "bludgeoning", "fire", "cold", "electricity"];
+const optionalList = (obj, key, max, check) => !Object.hasOwn(obj, key) ||
+  (Array.isArray(obj[key]) && integer(obj[key].length, 1, max) && obj[key].every(value => check(value)));
+
+function validRule(r) {
+  if (r?.key === "FlatModifier") {
+    return exact(r, ["key", "selector", "type", "value"]) &&
+      ["ac", "fortitude", "reflex", "will", "perception", "attack-roll", "damage"].includes(r.selector) &&
+      ["status", "circumstance", "item", "untyped"].includes(r.type) &&
+      integer(r.value, -20, 20) && r.value !== 0;
+  }
+  return exact(r, ["key", "type", "value"]) && ["Resistance", "Weakness"].includes(r.key) &&
+    damageTypes.includes(r.type) && integer(r.value, 1, 50);
+}
+
+function validFeature(f, action = false) {
+  const required = action ? ["name", "cost", "description"] : ["name", "description"];
+  return exact(f, required, ["rules"]) && plain(f.name) && plain(f.description, true) &&
+    Array.from(f.description).length <= 500 && (!action || (integer(f.cost, 1, 3) && f.description.trim())) &&
+    optionalList(f, "rules", 6, validRule);
+}
+
+function validStrike(s) {
+  return exact(s, ["name", "attack", "damage", "damage_type"]) && plain(s.name) &&
+    integer(s.attack, -10, 60) && typeof s.damage === "string" &&
+    /^(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?$/.test(s.damage) &&
+    damageTypes.includes(s.damage_type);
+}
+
+function primaryStrike(d) {
+  return { name: d.strike, attack: d.attack, damage: d.damage, damage_type: d.damage_type };
+}
+
 function valid(d) {
   if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true)) return false;
   if (d.kind === "item") {
-    const fields = [...common, "level", "price_gp", "rarity", "bulk"];
-    if (Object.hasOwn(d, "item_type")) {
-      if (!["equipment", "treasure"].includes(d.item_type)) return false;
-      fields.push("item_type");
-    }
-    return exact(d, fields) &&
+    return exact(d, [...common, "level", "price_gp", "rarity", "bulk"], ["item_type", "traits", "rules"]) &&
+      (!Object.hasOwn(d, "item_type") || ["equipment", "treasure"].includes(d.item_type)) &&
+      optionalList(d, "traits", 16, plain) && optionalList(d, "rules", 6, validRule) &&
       integer(d.level, 0, 30) && integer(d.price_gp, 0, 1000000) &&
       ["common", "uncommon", "rare", "unique"].includes(d.rarity) &&
       ["0", "L", "1", "2", "3", "4", "5"].includes(d.bulk);
   }
   if (d.kind === "monster") {
     const fields = [...common, ...modifiers, "level", "hp", "ac", "speed", "strike", "damage", "damage_type"];
-    if (Object.hasOwn(d, "actions")) {
-      if (!Array.isArray(d.actions) || !integer(d.actions.length, 1, 3) ||
-          !d.actions.every(a => exact(a, ["name", "cost", "description"]) && plain(a.name) &&
-            integer(a.cost, 1, 3) && plain(a.description, true) && a.description.trim() &&
-            Array.from(a.description).length <= 500)) return false;
-      fields.push("actions");
-    }
-    return exact(d, fields) &&
+    return exact(d, fields, ["adjustment", "traits", "languages", "skills", "attacks", "actions", "items", "passives", "effects"]) &&
       integer(d.level, -1, 25) && integer(d.hp, 1, 5000) && integer(d.ac, 1, 80) &&
       integer(d.speed, 0, 200) && modifiers.every(key => integer(d[key], -10, 60)) &&
-      plain(d.strike) && typeof d.damage === "string" &&
-      /^(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?$/.test(d.damage) &&
-      ["slashing", "piercing", "bludgeoning", "fire", "cold", "electricity"].includes(d.damage_type);
+      validStrike(primaryStrike(d)) && optionalList(d, "attacks", 6, validStrike) &&
+      (!Object.hasOwn(d, "adjustment") || ["weak", "normal", "elite"].includes(d.adjustment)) &&
+      optionalList(d, "traits", 16, plain) && optionalList(d, "languages", 16, plain) &&
+      optionalList(d, "skills", 12, s => exact(s, ["name", "modifier"]) && plain(s.name) && integer(s.modifier, -10, 60)) &&
+      optionalList(d, "actions", 8, a => validFeature(a, true)) &&
+      ["items", "passives", "effects"].every(key => optionalList(d, key, 8, validFeature));
   }
   return d.kind === "encounter" && exact(d, [...common, "party_level", "party_size", "creatures"]) &&
     integer(d.party_level, 1, 20) && integer(d.party_size, 1, 12) &&
@@ -50,15 +77,72 @@ function valid(d) {
       integer(c.level, -1, 25) && Math.abs(c.level - d.party_level) <= 4 && integer(c.count, 1, 20));
 }
 
-function summary(d) {
+// Only known, own PF2e slugs can become keys. Preserve homebrew labels as
+// inert text so an unrecognised skill or trait is never silently discarded.
+function knownSlug(dictionary, name) {
+  const slug = name.toLowerCase().replaceAll(" ", "-");
+  return /^[a-z][a-z0-9-]*$/.test(slug) && slug !== "constructor" &&
+    Object.hasOwn(dictionary ?? {}, slug) ? slug : null;
+}
+
+function resolveLabels(d) {
+  const config = globalThis.CONFIG?.PF2E;
+  const traitKeys = d.kind === "monster" ? config?.creatureTraits :
+    d.item_type === "treasure" ? { precious:true } : config?.equipmentTraits;
+  const traits = new Set(), languages = new Set(), skills = new Map(), custom = [];
+  for (const name of d.traits ?? []) {
+    const slug = knownSlug(traitKeys, name);
+    if (slug) traits.add(slug);
+    else custom.push("Trait · " + name);
+  }
+  for (const name of d.languages ?? []) {
+    const slug = knownSlug(config?.languages, name);
+    if (slug) languages.add(slug);
+    else custom.push("Language · " + name);
+  }
+  for (const { name, modifier } of d.skills ?? []) {
+    const slug = knownSlug(config?.skills, name);
+    if (slug && !skills.has(slug)) skills.set(slug, { base:modifier });
+    else custom.push("Skill · " + name + " · " + modifier);
+  }
+  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom };
+}
+
+// PF2e derives maximum HP, level and modifiers from the base NPC. As in
+// NPCPF2e.applyAdjustment, only current HP needs adjusting in the source.
+function currentHP({ hp, level, adjustment }) {
+  if (adjustment === "elite") return hp + (level >= 20 ? 30 : level >= 5 ? 20 : level >= 2 ? 15 : 10);
+  if (adjustment === "weak") return Math.max(0, hp - (level >= 21 ? 30 : level >= 6 ? 20 : level >= 3 ? 15 : level >= 1 ? 10 : 0));
+  return hp;
+}
+
+function ruleSummary(feature) {
+  return (feature.rules ?? []).map(r =>
+    "  Rule · " + [r.key, r.selector, r.type, r.value].filter(v => v !== undefined).join(" · "));
+}
+
+function summary(d, labels) {
+  const labelLines = [];
+  if (labels.traits.length) labelLines.push("Traits · " + labels.traits.join(", "));
+  if (labels.languages.length) labelLines.push("Languages · " + labels.languages.join(", "));
+  for (const [name, skill] of Object.entries(labels.skills)) labelLines.push("Skill · " + name + " · " + skill.base);
+  for (const text of labels.custom) labelLines.push("Text only · " + text);
   if (d.kind === "item") return [
-    "Level " + d.level + " · " + d.rarity, d.price_gp + " gp · Bulk " + d.bulk
+    "Level " + d.level + " · " + d.rarity, d.price_gp + " gp · Bulk " + d.bulk,
+    ...labelLines, ...ruleSummary(d)
   ];
   if (d.kind === "monster") return [
-    "Level " + d.level + " · HP " + d.hp + " · AC " + d.ac + " · Speed " + d.speed + " ft",
+    "Base level " + d.level + " · HP " + d.hp + " · AC " + d.ac + " · Speed " + d.speed + " ft",
+    "Adjustment · " + (d.adjustment ?? "normal") + " · Starting HP " + currentHP(d),
     "Fort " + d.fortitude + " · Ref " + d.reflex + " · Will " + d.will + " · Perception " + d.perception,
-    d.strike + " · Attack " + d.attack + " · " + d.damage + " " + d.damage_type,
-    ...(d.actions ?? []).map(a => a.name + " · Cost " + a.cost + "\n" + a.description)
+    ...labelLines,
+    ...[primaryStrike(d), ...(d.attacks ?? [])].map(a =>
+      a.name + " · Attack " + a.attack + " · " + a.damage + " " + a.damage_type),
+    ...Object.entries({ actions:"Action", items:"Equipment", passives:"Passive", effects:"Unlimited effect" })
+      .flatMap(([field, label]) => (d[field] ?? []).flatMap(f => [
+        label + " · " + f.name + (f.cost ? " · Cost " + f.cost : "") + "\n" + f.description,
+        ...ruleSummary(f)
+      ]))
   ];
   const prices = [10, 15, 20, 30, 40, 60, 80, 120, 160];
   const total = d.creatures.reduce((xp, c) => xp + prices[c.level - d.party_level + 4] * c.count, 0);
@@ -68,31 +152,63 @@ function summary(d) {
   ];
 }
 
-function documentFor(d, escape) {
+function ruleFields(feature) {
+  if (!feature.rules) return {};
+  // PF2e v14 expects lists for FlatModifier selectors and IWR types.
+  return { rules: feature.rules.map(({ key, type, selector, value }) => key === "FlatModifier" ?
+    { key, type, selector:[selector], value } : { key, type:[type], value }) };
+}
+
+function npcItems(d, html) {
+  const items = [primaryStrike(d), ...(d.attacks ?? [])].map(a => ({
+    name: a.name, type: "melee", system: {
+      bonus: { value: a.attack }, damageRolls: { primary: { damage: a.damage, damageType: a.damage_type } }
+    }
+  }));
+  for (const field of ["actions", "items", "passives", "effects"]) {
+    for (const feature of d[field] ?? []) {
+      const system = { description:{ value:html(feature.description) }, ...ruleFields(feature) };
+      let type;
+      if (field === "items") {
+        type = "equipment";
+        system.quantity = 1;
+      } else if (field === "effects") {
+        type = "effect";
+        system.duration = { unit:"unlimited", value:-1, expiry:null, sustained:false };
+      } else {
+        type = "action";
+        system.actionType = { value:field === "actions" ? "action" : "passive" };
+        system.actions = { value:feature.cost ?? null };
+      }
+      items.push({ name:feature.name, type, system });
+    }
+  }
+  return items;
+}
+
+function documentFor(d, escape, labels) {
   const ownership = { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE };
   const name = d.name;
   const html = text => "<p>" + escape(text).replaceAll("\n", "<br>") + "</p>";
+  const description = html(d.description) + labels.custom.map(html).join("");
   if (d.kind === "item") return {
     type: "Item", label: d.item_type === "treasure" ? "PF2e treasure" : "PF2e equipment item",
     data: { name, ownership, type: d.item_type ?? "equipment", system: {
       ...(d.item_type === "treasure" ? { category: null } : {}),
-      description: { value: html(d.description) }, level: { value: d.level },
-      traits: { rarity: d.rarity }, quantity: 1, price: { value: { gp: d.price_gp } },
-      bulk: { value: d.bulk === "L" ? 0.1 : Number(d.bulk) }
+      description: { value: description }, level: { value: d.level },
+      traits: { rarity: d.rarity, value: labels.traits }, quantity: 1, price: { value: { gp: d.price_gp } },
+      bulk: { value: d.bulk === "L" ? 0.1 : Number(d.bulk) }, ...ruleFields(d)
     } }
   };
   if (d.kind === "monster") return {
     type: "Actor", label: "PF2e NPC", data: { name, ownership, type: "npc", system: {
-      details: { level: { value: d.level }, privateNotes: html(d.description) },
-      attributes: { hp: { value: d.hp, max: d.hp }, ac: { value: d.ac }, speed: { value: d.speed } },
-      perception: { mod: d.perception },
+      details: { level: { value: d.level }, privateNotes: description,
+        languages: { value: labels.languages, details: "" } },
+      attributes: { hp: { value: currentHP(d), max: d.hp }, ac: { value: d.ac }, speed: { value: d.speed },
+        adjustment: d.adjustment === "normal" ? null : d.adjustment ?? null },
+      traits: { value: labels.traits }, skills: labels.skills, perception: { mod: d.perception },
       saves: { fortitude: { value: d.fortitude }, reflex: { value: d.reflex }, will: { value: d.will } }
-    }, items: [{ name: d.strike, type: "melee", system: {
-      bonus: { value: d.attack }, damageRolls: { primary: { damage: d.damage, damageType: d.damage_type } }
-    } }, ...(d.actions ?? []).map(a => ({ name: a.name, type: "action", system: {
-      actionType: { value: "action" }, actions: { value: a.cost },
-      description: { value: html(a.description) }
-    } }))] }
+    }, items: npcItems(d, html) }
   };
   // A roster contains names, not authoritative actor IDs. Do not resolve them
   // by name, spawn tokens, alter initiative or activate a combat.
@@ -100,7 +216,7 @@ function documentFor(d, escape) {
     type: "JournalEntry", label: "PF2e encounter journal", data: { name, ownership,
       pages: [{ name, type: "text", text: {
         format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML,
-        content: html(d.description) + html(summary(d).join("\n"))
+        content: html(d.description) + html(summary(d, labels).join("\n"))
       } }]
     }
   };
@@ -118,7 +234,7 @@ function candidate(actor, level) {
 }
 
 function localOptions(d, escape) {
-  if (d.item_type === "treasure" || d.actions?.length >= 3) return;
+  if (d.item_type === "treasure" || d.actions?.length >= 8) return;
   if (d.kind === "item") return {
     content: '<label>Item type <select name="gear"><option value="equipment">Equipment</option>' +
       '<option value="treasure">Treasure</option></select></label>',
@@ -164,9 +280,12 @@ function localOptions(d, escape) {
 function customise(d, proposal, preview, selection, escape) {
   const { data } = proposal;
   if (d.kind === "item" && selection.treasure) {
-    proposal.label = "PF2e treasure";
-    data.type = "treasure";
-    data.system.category = null;
+    d.item_type = "treasure";
+    const labels = resolveLabels(d);
+    const treasure = documentFor(d, escape, labels);
+    proposal.label = treasure.label;
+    Object.assign(data, treasure.data);
+    preview.text = [...summary(d, labels), "", d.description].join("\n");
   } else if (d.kind === "monster" && selection.action) {
     const { name, text, cost } = selection.action;
     if (!plain(name) || !text || text.length > 1000 || !plain(text, true) || !integer(cost, 1, 3)) return false;
@@ -203,9 +322,10 @@ export async function createWizard(request, active, signal, review, escape) {
   if (!exact(request, ["op", "draft"]) || request.op !== "wizard" || !valid(request.draft)) return result("failed");
   const d = structuredClone(request.draft);
   // Build the inert preview and exact source before yielding to the reviewer.
-  const proposal = documentFor(d, escape);
+  const labels = resolveLabels(d);
+  const proposal = documentFor(d, escape, labels);
   const { type, data } = proposal;
-  const preview = { name: d.name, text: [...summary(d), "", d.description].join("\n") };
+  const preview = { name: d.name, text: [...summary(d, labels), "", d.description].join("\n") };
   const selection = await review(preview, null, "Game masters only", signal, proposal.label, localOptions(d, escape));
   if (!selection) return result("rejected");
   if (!current()) return result("conflict");

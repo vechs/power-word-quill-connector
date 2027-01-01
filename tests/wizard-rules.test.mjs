@@ -21,12 +21,13 @@ function setup(user = gm) {
 
 const action = {name:"Flash", cost:2, description:"Fog & fire.\nScatter."};
 test("the GM can review treasure and authored actions before a single private creation", async () => {
-  for (const draft of [{...item, item_type:"treasure"}, {...monster, actions:[action, action, action]}]) {
+  for (const draft of [{...item, item_type:"treasure"}, {...monster, actions:Array(8).fill(action)}]) {
     const { send, controls, writes } = setup();
     const pending = send(draft);
     assert.equal(writes.length, 0);
     const content = controls[0].options.content;
     assert.match(content, draft.kind === "item" ? /PF2e treasure/ : /Flash · Cost 2\nFog &amp; fire/);
+    assert.doesNotMatch(content, /Add an action/);
     controls[0].choose("publish");
     assert.equal((await pending).status, "created");
     assert.equal(writes.length, 1);
@@ -35,8 +36,8 @@ test("the GM can review treasure and authored actions before a single private cr
       assert.equal(data.type, "treasure");
       assert.equal(data.system.category, null);
     } else {
-      assert.equal(data.items.length, 4);
-      assert.deepEqual(data.items[3], { name:"Flash", type:"action", system:{
+      assert.equal(data.items.length, 9);
+      assert.deepEqual(data.items[8], { name:"Flash", type:"action", system:{
         actionType:{ value:"action" }, actions:{ value:2 },
         description:{ value:"<p>Fog &amp; fire.<br>Scatter.</p>" }
       } });
@@ -46,7 +47,7 @@ test("the GM can review treasure and authored actions before a single private cr
 
 test("raw system properties, malformed actions and unsupported item types fail before review", async () => {
   const { send, controls, writes } = setup();
-  for (const actions of [null, [], Array(4).fill(action), [{...action, effects:[]}],
+  for (const actions of [null, [], Array(9).fill(action), [{...action, effects:[]}],
     [{...action, cost:"1"}], [{...action, description:"[[1d20]]"}], [{...action, description:"x".repeat(501)}]]) {
     assert.equal((await send({...monster, actions})).status, "failed");
   }

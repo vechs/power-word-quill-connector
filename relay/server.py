@@ -325,6 +325,42 @@ def valid_wizard(request):
     def integer(value, low, high):
         return type(value) is int and low <= value <= high
 
+    damage_types = ("slashing", "piercing", "bludgeoning", "fire", "cold", "electricity")
+
+    def optional_list(obj, key, limit, check):
+        if key not in obj:
+            return True
+        rows = obj[key]
+        return type(rows) is list and 1 <= len(rows) <= limit and all(check(row) for row in rows)
+
+    def rule(r):
+        if type(r) is not dict:
+            return False
+        if r.get("key") == "FlatModifier":
+            return (set(r) == {"key", "selector", "type", "value"} and
+                    r["selector"] in ("ac", "fortitude", "reflex", "will", "perception", "attack-roll", "damage") and
+                    r["type"] in ("status", "circumstance", "item", "untyped") and
+                    integer(r["value"], -20, 20) and r["value"] != 0)
+        return (set(r) == {"key", "type", "value"} and r["key"] in ("Resistance", "Weakness") and
+                r["type"] in damage_types and integer(r["value"], 1, 50))
+
+    def feature(row, action=False):
+        required = {"name", "description", "cost"} if action else {"name", "description"}
+        return (type(row) is dict and set(row) - {"rules"} == required and
+                text(row["name"]) and text(row["description"], True) and len(row["description"]) <= 500 and
+                (not action or (integer(row["cost"], 1, 3) and row["description"].strip())) and
+                optional_list(row, "rules", 6, rule))
+
+    def skill(row):
+        return (type(row) is dict and set(row) == {"name", "modifier"} and text(row["name"]) and
+                integer(row["modifier"], -10, 60))
+
+    def strike(row):
+        return (type(row) is dict and set(row) == {"name", "attack", "damage", "damage_type"} and
+                text(row["name"]) and integer(row["attack"], -10, 60) and type(row["damage"]) is str and
+                re.fullmatch(r"(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?", row["damage"]) is not None and
+                row["damage_type"] in damage_types)
+
     if type(request) is not dict or set(request) != {"op", "draft"} or request["op"] != "wizard":
         return False
     d = request["draft"]
@@ -333,26 +369,24 @@ def valid_wizard(request):
             not text(d.get("description"), True)):
         return False
     if d.get("kind") == "item":
-        return (set(d) - {"item_type"} == common | {"level", "price_gp", "rarity", "bulk"} and
+        return (set(d) - {"item_type", "traits", "rules"} == common | {"level", "price_gp", "rarity", "bulk"} and
+                optional_list(d, "traits", 16, text) and optional_list(d, "rules", 6, rule) and
                 d.get("item_type", "equipment") in ("equipment", "treasure") and
                 integer(d["level"], 0, 30) and integer(d["price_gp"], 0, 1000000) and
                 d["rarity"] in ("common", "uncommon", "rare", "unique") and
                 d["bulk"] in ("0", "L", "1", "2", "3", "4", "5"))
     if d.get("kind") == "monster":
         stats = {"fortitude", "reflex", "will", "perception", "attack"}
-        if "actions" in d:
-            actions = d["actions"]
-            if not (type(actions) is list and 1 <= len(actions) <= 3 and
-                    all(type(a) is dict and set(a) == {"name", "cost", "description"} and
-                        text(a["name"]) and integer(a["cost"], 1, 3) and text(a["description"], True)
-                        and a["description"].strip() and len(a["description"]) <= 500 for a in actions)):
-                return False
-        return (set(d) - {"actions"} == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
+        optional = {"adjustment", "traits", "languages", "skills", "attacks", "actions", "items", "passives", "effects"}
+        return (set(d) - optional == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
                 integer(d["level"], -1, 25) and integer(d["hp"], 1, 5000) and integer(d["ac"], 1, 80) and
                 integer(d["speed"], 0, 200) and all(integer(d[k], -10, 60) for k in stats) and
-                text(d["strike"]) and type(d["damage"]) is str and
-                re.fullmatch(r"(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?", d["damage"]) is not None and
-                d["damage_type"] in ("slashing", "piercing", "bludgeoning", "fire", "cold", "electricity"))
+                strike(dict(name=d["strike"], attack=d["attack"], damage=d["damage"], damage_type=d["damage_type"])) and
+                d.get("adjustment", "normal") in ("weak", "normal", "elite") and
+                all(optional_list(d, key, 16, text) for key in ("traits", "languages")) and
+                optional_list(d, "skills", 12, skill) and optional_list(d, "attacks", 6, strike) and
+                optional_list(d, "actions", 8, lambda row: feature(row, action=True)) and
+                all(optional_list(d, key, 8, feature) for key in ("items", "passives", "effects")))
     return (d.get("kind") == "encounter" and set(d) == common | {"party_level", "party_size", "creatures"} and
             integer(d["party_level"], 1, 20) and integer(d["party_size"], 1, 12) and
             type(d["creatures"]) is list and 1 <= len(d["creatures"]) <= 12 and
@@ -483,8 +517,13 @@ def scene_png(text):
 
 
 def valid_document(doc, gm, detail=False, *, sync=False, pack=None, layout=False, levels=False,
-                   book_pages=False, categories=False, journal_preview=False):
+                   book_pages=False, categories=False, journal_preview=False, pf2e=False):
     keys = {"kind", "name", "uuid", "access", "revision", "parent", "links", "managed", "audience"}
+    if type(doc) is dict and "pf2eKind" in doc:
+        if not (gm and pf2e and not detail and doc.get("kind") == "item" and
+                doc["pf2eKind"] in ("items", "attacks", "effects", "actions", "passives")):
+            return False
+        keys.add("pf2eKind")
     if type(doc) is dict and "category" in doc:
         if not (categories and pack is None and doc.get("kind") == "journal" and
                 "subtype" not in doc and valid_text(doc["category"], 160)):
@@ -580,20 +619,22 @@ def valid_delta(data, request, gm):
             type(data["remove"]) is not list or type(data["upsert"]) is not list or
             len(data["remove"]) + len(data["upsert"]) > 10000 or
             not all(valid_uuid(key) for key in data["remove"]) or
-            not all(valid_document(d, gm, categories=request.get("directoryCursor")) for d in data["upsert"])):
+            not all(valid_document(d, gm, categories=request.get("directoryCursor"),
+                                   pf2e=request.get("pf2eKinds") and not request.get("snapshot")) for d in data["upsert"])):
         return False
     keys = data["remove"] + [d["uuid"] for d in data["upsert"]]
     return len(set(keys)) == len(keys)
 
 
-def valid_pack(data, request):
+def valid_pack(data, request, gm):
     return (set(data) == {"op", "pack", "revision", "docs", "truncated", "unchanged"} and
             data["op"] == "pack" and data["pack"] == request["pack"] and
             type(data["revision"]) is str and HEX.fullmatch(data["revision"]) and
             type(data["truncated"]) is bool and type(data["unchanged"]) is bool and
             type(data["docs"]) is list and len(data["docs"]) <= 10000 and
             (not data["unchanged"] or not data["docs"] and request.get("revision") == data["revision"]) and
-            all(valid_document(d, False, pack=data["pack"]) for d in data["docs"]) and
+            all(valid_document(d, gm, pack=data["pack"],
+                               pf2e=request.get("pf2eKinds") and not request.get("snapshot")) for d in data["docs"]) and
             len({d["uuid"] for d in data["docs"]}) == len(data["docs"]))
 
 
@@ -641,7 +682,7 @@ def valid_response(data, request, world, user, gm, sync=False):
             return False
         data = {k: v for k, v in data.items() if k not in ("next", "cursor")}
     if request["op"] == "pack":
-        return sync and valid_pack(data, request)
+        return sync and valid_pack(data, request, gm)
     if request["op"] == "sync" and data.get("op") == "delta":
         return sync and valid_delta(data, request, gm)
     keys = {"op", "world", "user", "name", "gm", "players", "docs", "truncated"}
@@ -655,7 +696,9 @@ def valid_response(data, request, world, user, gm, sync=False):
             type(data["players"]) is list and len(data["players"]) <= 256 and (gm or not data["players"]) and
             all(type(p) is dict and set(p) == {"id", "name"} and valid_id(p["id"]) and
                 valid_text(p["name"]) for p in data["players"]) and
-            type(data["docs"]) is list and len(data["docs"]) <= 10000 and all(valid_document(d, gm, categories=request.get("directoryCursor")) for d in data["docs"]))
+            type(data["docs"]) is list and len(data["docs"]) <= 10000 and
+            all(valid_document(d, gm, categories=request.get("directoryCursor"),
+                                   pf2e=request.get("pf2eKinds") and not request.get("snapshot")) for d in data["docs"]))
 
 
 def browser_blocks(blocks, listed):
@@ -687,7 +730,7 @@ class Library:
         self.sync = False
         self.current = None
         self.reader = None
-        self.browser = self.wizard = self.directory = False
+        self.browser = self.wizard = self.choices = self.directory = False
         self.listed = {}
         self.browser_packs = {}
         self.session = None
@@ -716,7 +759,7 @@ class Library:
             self.snapshots.abandon_delta(self.grant)
         if self.timer:
             self.timer.cancel()
-        self.browser = self.wizard = self.directory = False
+        self.browser = self.wizard = self.choices = self.directory = False
         self.clear_browser()
         self.timer = self.pending = self.reader = self.session = self.current = None
         self.parts.clear()
@@ -745,6 +788,19 @@ class Library:
         if self.invalidated or data["op"] == "invalidate":
             self.clear_browser()
             return {"op": "invalidate"}
+        if self.choices:
+            # Only labels can become wizard inputs. No parent names, object
+            # keys, world metadata, descriptions or capabilities cross here.
+            if data["op"] != "list":
+                return {"op": "invalidate"}
+            choices = []
+            for row in data["docs"]:
+                if ("pf2eKind" in row and valid_text(row["name"], 80) and
+                        not re.search(r"@[\w.:-]+\s*\[|\[\[|\]\]|\{\{", row["name"])):
+                    choices.append({"name": row["name"], "pf2eKind": row["pf2eKind"]})
+                    if len(choices) > 2048:
+                        break
+            return {"op": "choices", "choices": choices[:2048], "truncated": data["truncated"] or len(choices) > 2048}
         if data["op"] in ("list", "pack"):
             extra = {}
             if data["op"] == "list":
@@ -994,14 +1050,19 @@ class Library:
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
-                    book_pages=False, directory=False, journal_preview=False):
+                    book_pages=False, directory=False, journal_preview=False, pf2e_kinds=False, choices=False):
         self.wizard = wizard
+        self.choices = choices
+        requested = False
+        expiry = None
         self.browser = browser
         self.sync, self.current = sync, current
         self.reader = ws
         self.session = secrets.token_hex(16)
         try:
-            if wizard:
+            if wizard or choices:
+                if choices:
+                    expiry = asyncio.get_running_loop().call_later(60, lambda: asyncio.create_task(ws.close()))
                 self.timer = asyncio.get_running_loop().call_later(
                     15, lambda: asyncio.create_task(ws.close(code=1008)))
                 await asyncio.wait_for(ws.send_json({"op": "ready"}), 3)
@@ -1012,7 +1073,13 @@ class Library:
                         frame.type != aiohttp.WSMsgType.TEXT):
                     break
                 request = frame.json()
-                if wizard:
+                if choices:
+                    if requested or not self.gm or not current() or request != {"op": "list"}:
+                        await ws.close(code=1008)
+                        break
+                    requested = True
+                    self.timer.cancel()
+                elif wizard:
                     if not self.gm or not current() or not valid_wizard(request):
                         await ws.send_json({"op": "result", "status": "failed"})
                         break
@@ -1065,6 +1132,10 @@ class Library:
                     envelope["directoryCursor"] = 1
                     if "cursor" in request:
                         self.pending["cursor"] = request["cursor"]
+                if (self.gm and (pf2e_kinds or choices) and not snapshot and
+                        request["op"] in ("list", "sync", "pack")):
+                    envelope["pf2eKinds"] = 1
+                    self.pending["pf2eKinds"] = True
                 if wizard:
                     envelope["wizard"] = 1
                 if snapshot:
@@ -1092,6 +1163,8 @@ class Library:
                                 self.pending["level"] = request["level"]
                 await asyncio.wait_for(self.module.send_json(envelope, dumps=encode), 5)
         finally:
+            if expiry:
+                expiry.cancel()
             if self.reader is ws:
                 session = self.session
                 self.detach()
@@ -1282,6 +1355,9 @@ class WorldSession:
 
 
 class Relay:
+    # Hosted ingress can check support before forwarding a browser request.
+    BROWSER_PATHS = ("/v1/browser-events", "/v2/browser-choices", "/v2/browser-wizard", "/v2/browser-library")
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.offline = {}
@@ -1293,7 +1369,7 @@ class Relay:
 
     @web.middleware
     async def guard(self, request, handler):
-        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/browser-wizard", "/v2/library"):
+        if request.method != "OPTIONS" and request.path in ("/v1/ticket", "/v1/module", "/v1/events", "/v2/library", *self.BROWSER_PATHS):
             self.limits.check(self.limits.source(request), time.monotonic())
         if request.query_string:
             raise web.HTTPBadRequest()
@@ -1302,7 +1378,7 @@ class Relay:
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
         # from transport failures, including when rejected before authentication.
-        if request.path in ("/v1/ticket", "/v1/events", "/v1/browser-events", "/v2/browser-library", "/v2/browser-wizard", "/v2/library"):
+        if request.path in ("/v1/ticket", "/v1/events", "/v2/library", *self.BROWSER_PATHS):
             response.headers[PROTOCOL_HEADER] = "2" if request.path.startswith("/v2/") else str(PROTOCOL)
             response.headers["Cache-Control"] = "no-store"
         if request.path == "/v1/ticket" and request.headers.getall("Origin", []) == [self.cfg.foundry_origin]:
@@ -1550,6 +1626,7 @@ class Relay:
                                    request.headers.getall("X-PWQ-Scene-Levels", []) == ["1"],
                                    book_pages=request.headers.getall("X-PWQ-Book-Pages", []) == ["1"],
                                    directory=request.headers.getall("X-PWQ-Directory-Cursor", []) == ["1"],
+                                   pf2e_kinds=sync and request.headers.getall("X-PWQ-PF2e-Kinds", []) == ["1"],
                                    journal_preview=request.headers.getall("X-PWQ-Journal-Preview", []) == ["1"])
         except (web.HTTPException, ValueError, TypeError, RecursionError, ConnectionError, asyncio.TimeoutError):
             await ws.close(code=1008)
@@ -1559,6 +1636,8 @@ class Relay:
         return ws
 
     async def browser_viewer(self, request):
+        if request.path not in self.BROWSER_PATHS:
+            raise web.HTTPNotFound()
         # An authorised browser cannot supply a WebSocket Authorization header.
         # Pin the viewer origin first, then require the correct world AND token.
         origins = request.headers.getall("Origin", [])
@@ -1567,6 +1646,7 @@ class Relay:
         if self.pending >= 64:
             raise limited(5)
         wizard = request.path == "/v2/browser-wizard"
+        choices = request.path == "/v2/browser-choices"
         # A full compendium UUID can exceed the 256-byte authentication cap.
         limit = 32768 if wizard else 512 if request.path == "/v2/browser-library" else 256
         ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=limit, timeout=2)
@@ -1585,10 +1665,10 @@ class Relay:
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):
                 raise ValueError()
-            if wizard or request.path == "/v2/browser-library":
+            if wizard or choices or request.path == "/v2/browser-library":
                 secret = auth["token"]
                 bridge = self.library_match(secret)
-                if bridge.gm != wizard or bridge.world != auth["world"]:
+                if bridge.gm != (wizard or choices) or bridge.world != auth["world"]:
                     raise ValueError()
 
                 def current():
@@ -1597,7 +1677,7 @@ class Relay:
                     except web.HTTPException:
                         return False
 
-                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard)
+                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard, choices=choices)
                 return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:
@@ -1704,9 +1784,7 @@ def application(config):
                     web.options("/v1/ticket", relay.ticket),
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),
-                    web.get("/v1/browser-events", relay.browser_viewer, allow_head=False),
-                    web.get("/v2/browser-wizard", relay.browser_viewer, allow_head=False),
-                    web.get("/v2/browser-library", relay.browser_viewer, allow_head=False),
+                    *(web.get(path, relay.browser_viewer, allow_head=False) for path in relay.BROWSER_PATHS),
                     web.get("/v2/library", relay.library, allow_head=False)])
     if relay.snapshots:
         app.cleanup_ctx.append(relay.snapshot_cleanup)

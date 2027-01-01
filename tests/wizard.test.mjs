@@ -160,3 +160,119 @@ test("linked encounter staging checks exact private world NPCs on both reviews, 
     }
   }
 });
+
+const modifier = { key:"FlatModifier", selector:"ac", type:"status", value:2 };
+const resistance = { key:"Resistance", type:"cold", value:3 };
+const weakness = { key:"Weakness", type:"fire", value:5 };
+const feature = { name:"Shell", description:"Shields & stones", rules:[modifier, resistance, weakness] };
+const strike = { name:"Bite", attack:8, damage:"2d6+2", damage_type:"piercing" };
+
+test("NPC review projects base statistics, typed features and inert custom labels into one private Actor", async t => {
+  const { send, controls, writes } = setup();
+  globalThis.CONFIG = { PF2E: { creatureTraits:{ aquatic:"Aquatic" }, languages:{ common:"Common" },
+    skills:{ athletics:{ label:"Athletics" } } } };
+  t.after(() => delete globalThis.CONFIG);
+  const proposal = {
+    ...monster, adjustment:"elite", traits:["Aquatic", "Shell & fin"], languages:["Common", "Sea speech"],
+    skills:[{ name:"Athletics", modifier:8 }, { name:"Reef lore", modifier:4 }, { name:"__proto__", modifier:1 }],
+    actions:[{ ...feature, name:"Lunge", cost:2 }], passives:[feature], items:[{ ...feature, name:"Pearl" }],
+    effects:[{ ...feature, name:"Frost" }], attacks:[strike]
+  };
+  const pending = send(proposal);
+  const preview = controls[0].options.content;
+  for (const expected of ["Adjustment · elite · Starting HP 35", "Bite · Attack 8 · 2d6+2 piercing",
+    "Traits · aquatic", "Languages · common", "Skill · athletics · 8", "Text only · Skill · Reef lore · 4",
+    "Action · Lunge · Cost 2", "Equipment · Pearl", "Unlimited effect · Frost", "Passive · Shell",
+    "Rule · FlatModifier · ac · status · 2", "Rule · Weakness · fire · 5", "Rule · Resistance · cold · 3"]) {
+    assert.ok(preview.includes(expected), expected);
+  }
+  assert.equal(writes.length, 0);
+  controls[0].choose("publish");
+  assert.equal((await pending).status, "created");
+  assert.equal(writes.length, 1);
+  const { system, items, ownership } = writes[0].data;
+  assert.deepEqual(ownership, { default:0 });
+  assert.equal(system.attributes.adjustment, "elite");
+  assert.deepEqual(system.attributes.hp, { value:35, max:20 });
+  assert.deepEqual(system.traits.value, ["aquatic"]);
+  assert.deepEqual(system.details.languages.value, ["common"]);
+  assert.deepEqual(system.skills, { athletics:{ base:8 } });
+  assert.match(system.details.privateNotes, /Shell &amp; fin.*Sea speech.*Reef lore.*__proto__/);
+  assert.deepEqual(items.map(i => i.type), ["melee", "melee", "action", "equipment", "action", "effect"]);
+  assert.equal(items[1].system.damageRolls.primary.damageType, "piercing");
+  assert.equal(items[2].system.actions.value, 2);
+  assert.equal(items[4].system.actionType.value, "passive");
+  assert.equal(items[4].system.actions.value, null);
+  assert.equal(items[5].system.duration.unit, "unlimited");
+  for (const { system:part } of items.slice(2)) {
+    assert.deepEqual(part.rules, [{ ...modifier, selector:["ac"] }, { ...resistance, type:["cold"] },
+      { ...weakness, type:["fire"] }]);
+    assert.equal(part.description.value, "<p>Shields &amp; stones</p>");
+  }
+});
+
+test("adjustment changes current HP only and keeps base statistics available to PF2e", async () => {
+  for (const [adjustment, level, hp] of [["weak", 3, 5], ["weak", 2, 10], ["elite", 20, 50], ["normal", 2, 20]]) {
+    const { send, controls, writes } = setup();
+    const pending = send({ ...monster, adjustment, level });
+    controls[0].choose("publish");
+    assert.equal((await pending).status, "created");
+    const { attributes, details } = writes[0].data.system;
+    assert.equal(attributes.adjustment, adjustment === "normal" ? null : adjustment);
+    assert.deepEqual(attributes.hp, { value:hp, max:20 });
+    assert.equal(details.level.value, level);
+  }
+});
+
+test("equipment traits and rules survive review and reproject on a GM switch to treasure", async t => {
+  globalThis.CONFIG = { PF2E:{ equipmentTraits:{ magical:"Magical" } } };
+  t.after(() => delete globalThis.CONFIG);
+  const { send, controls, writes } = setup();
+  const pending = send({ ...item, rules:[modifier], traits:["Magical", "Precious"] });
+  assert.match(controls[0].options.content, /Traits · magical/);
+  customise(controls[0], { gear:"treasure" });
+  await Promise.resolve();
+  assert.match(controls[1].options.content, /Traits · precious.*\nText only · Trait · Magical/);
+  controls[1].choose("publish");
+  assert.equal((await pending).status, "created");
+  const { system } = writes[0].data;
+  assert.deepEqual(system.rules, [{ ...modifier, selector:["ac"] }]);
+  assert.deepEqual(system.traits.value, ["precious"]);
+  assert.match(system.description.value, /Trait · Magical/);
+});
+
+test("nested automation is closed and bounded before opening any GM dialog", async () => {
+  const { send, controls, writes } = setup();
+  for (const rules of [[], null, [null], Array(7).fill(modifier), [{ ...modifier, value:0 }], [{ ...modifier, value:true }],
+    [{ ...modifier, selector:"all" }], [{ ...modifier, key:"GrantItem" }], [{ ...resistance, type:"custom" }],
+    [{ ...weakness, value:51 }], [{ ...modifier, value:"@actor.level" }], [{ ...modifier, predicate:[] }]]) {
+    assert.equal((await send({ ...item, rules })).status, "failed");
+    for (const field of ["actions", "items", "passives", "effects"]) {
+      const row = field === "actions" ? { ...feature, cost:1, rules } : { ...feature, rules };
+      assert.equal((await send({ ...monster, [field]:[row] })).status, "failed");
+    }
+  }
+  for (const fields of [{ actions:Array(9).fill({ ...feature, cost:1 }) }, { items:[{ ...feature, flags:{} }] },
+    { adjustment:null }, { skills:[{ name:"Swim", modifier:61 }] }, { traits:["@UUID[Item.X]"] },
+    { languages:Array(17).fill("Common") }, { attacks:[{ ...strike, damage:"1d20+@level" }] }]) {
+    assert.equal((await send({ ...monster, ...fields })).status, "failed");
+  }
+  assert.equal(controls.length + writes.length, 0);
+});
+
+test("only a live PF2e GM can request world item families, including actor inventory", async () => {
+  for (const user of [gm, { id:"reader", active:true, role:1, isGM:false, name:"Robin", getFlag:() => "hash" }]) {
+    const { game, run } = fixture(user);
+    game.system = { id:"pf2e" };
+    game.items[0].type = "equipment";
+    game.actors[0].items[0].type = "action";
+    game.actors[0].items[1].type = "effect";
+    const list = async options => (await run({ op:"list" }, 1, options)).docs.filter(row => row.pf2eKind);
+    assert.deepEqual(await list({}), []);
+    const rows = await list({ pf2eKinds:1 });
+    assert.deepEqual(rows.map(row => [row.name, row.pf2eKind]), user === gm ?
+      [["Compass", "actions"], ["Copper key", "items"]] : []);
+    game.system.id = "dnd5e";
+    assert.deepEqual(await list({ pf2eKinds:1 }), []);
+  }
+});
