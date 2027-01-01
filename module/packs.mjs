@@ -362,3 +362,14 @@ export async function inspectPack(gm, request, opened, rich = true, active = () 
   if (body.op === "error") return body;
   return { op: "read", doc: { ...row, ...body } };
 }
+
+// Reuse exactly the directory's pack and document visibility checks.
+export function cataloguePack(pack) {
+  return current(true) && describe(pack, true);
+}
+export function catalogueEntry(pack, info, entry) {
+  return entryRow(pack, info, entry, true)?.name;
+}
+export function catalogueDocument(doc) {
+  return current(true) && granted(doc, true) && identified(doc) && title(doc.name);
+}

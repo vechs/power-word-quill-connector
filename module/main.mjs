@@ -1,3 +1,5 @@
+import { Catalogue } from "./catalogue.mjs";
+let catalogue;
 import { clean, Encounters, EventHistory, FILTERS, markersEnabled, project } from "./events.mjs";
 
 import { digest, fullGM, journalCoverage, Library, WizardReview } from "./library.mjs";
@@ -347,6 +349,8 @@ function stop(message = "Offline") {
   connectedWorld = undefined;
   lastRoster = undefined;
   encounters = undefined;
+  catalogue?.close();
+  catalogue = undefined;
   wizardReview?.close();
   wizardReview = undefined;
   library?.close();
@@ -445,6 +449,10 @@ async function connect(version) {
       if (version !== generation) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return fail(UPGRADE); }
+      if (ready && data?.library === 2 && data.catalogue === 1 && catalogue) {
+        void catalogue.handle(data).catch(()=>ws.close());
+        return;
+      }
       if (ready && data?.library === 2 && data.wizardGrant !== undefined) {
         if (!wizardReview || data.wizardGrant !== 1) return ws.close();
         void wizardReview.handle(data).catch(() => ws.close());
@@ -475,7 +483,8 @@ async function connect(version) {
             typeof connector === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(connector)) {
             const art = data.wizardGrant === true && data.wizardArtwork === 1;
             if (data.wizardGrant === true) wizardReview = new WizardReview(ws, art);
-            ws.send(JSON.stringify({ wizard:1, connector, ...(art ? {wizardArtwork:1} : {}) }));
+            if (wizardReview && data.catalogue === 1) catalogue = new Catalogue(ws);
+            ws.send(JSON.stringify({ wizard:1, connector, ...(catalogue ? {catalogue:1} : {}), ...(art ? {wizardArtwork:1} : {}) }));
           }
           if (recorder && fullGM() && HEX.test(recorder)) {
             if (data.gmEvents === 1) ws.send(JSON.stringify({ recorder }));

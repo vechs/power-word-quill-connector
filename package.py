@@ -8,7 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-SCRIPTS = ("main.mjs", "events.mjs", "library.mjs", "packs.mjs", "wizard.mjs", "wizard-art.mjs", "wizard-items.mjs", "wizard-lookup.mjs", "staging.mjs", "exports.mjs", "encounter.mjs")
+SCRIPTS = ("main.mjs", "events.mjs", "library.mjs", "packs.mjs", "catalogue.mjs", "catalogue-data.mjs", "wizard.mjs", "wizard-art.mjs", "wizard-items.mjs", "wizard-lookup.mjs", "staging.mjs", "exports.mjs", "encounter.mjs")
 RELAY = ("README.md", "SNAPSHOTS.md", "relay/config.example.yaml", "relay/requirements.txt",
          "relay/snapshots.py", "relay/compose.snapshots.yaml", "tests/test_snapshots.py",
          "relay/server.py", "relay/test_server.py", "relay/Containerfile", "relay/.dockerignore",

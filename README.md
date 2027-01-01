@@ -476,3 +476,17 @@ Batch timings include all players and every tenth batch also reads the private d
 A new wizard creation can carry reviewed publication and licence notices. Check the attribution in the approval prompt. Source credits are saved in connector flags and rendered in NPC GM notes, item descriptions or the encounter journal. Reusing an existing item leaves it unchanged. If either endpoint rejects the payload, upgrade both before trying again. Never remove notices to fit the size limit.
 
 Pack portraits and tokens are referenced inside Foundry only. Scene previews skip non-world backgrounds, foregrounds, tiles and token textures. Operators and GMs remain responsible for checking the rights to artwork copied into world folders.
+
+### Temporary Campaign Wizard catalogue
+
+A paired PF2e GM can choose **Connect Foundry** in PWQ and compare the
+eight-character code before approving sources in Foundry. All boxes start
+clear. Choose only packs and world directories you have permission to share.
+Public descriptions require a separate checkbox. Search lists are held in the
+active GM tab for five minutes. Only one selected document is read at a time.
+The connector drops approval on disconnect and access changes. A new approval
+replaces the previous one. Saved campaign creations remain after expiry.
+
+Proxy WebSocket upgrades for `/v2/browser-catalogue` with the existing exact
+PWQ origin allowlist and per-world wizard signing key. This channel does not
+use player credentials, offline snapshots or publication permission.
