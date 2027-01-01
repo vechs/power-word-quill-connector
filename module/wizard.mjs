@@ -5,7 +5,7 @@ const exact = (obj, fields, optional = []) => obj && typeof obj === "object" && 
   fields.every(key => Object.hasOwn(obj, key));
 const integer = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
 const common = ["system", "kind", "name", "description"];
-const modifiers = ["fortitude", "reflex", "will", "perception", "attack"];
+const modifiers = ["fortitude", "reflex", "will", "perception"];
 
 function plain(text, description = false) {
   if (typeof text !== "string" ||
@@ -15,60 +15,144 @@ function plain(text, description = false) {
   return description ? size <= 3000 : size > 0 && size <= 80 && text.trim() === text;
 }
 
-const damageTypes = ["slashing", "piercing", "bludgeoning", "fire", "cold", "electricity"];
+const damageTypes = ["slashing", "piercing", "bludgeoning", "bleed", "acid", "cold", "electricity", "fire",
+  "sonic", "force", "vitality", "void", "mental", "poison", "spirit", "untyped"];
+const frequencies = { turn:"turn", round:"round", minute:"PT1M", "10-minutes":"PT10M", hour:"PT1H",
+  day:"day", week:"P1W", month:"P1M", year:"P1Y" };
 const optionalList = (obj, key, max, check) => !Object.hasOwn(obj, key) ||
   (Array.isArray(obj[key]) && integer(obj[key].length, 1, max) && obj[key].every(value => check(value)));
+const optional = (obj, key, check) => !Object.hasOwn(obj, key) || check(obj[key]);
+const detail = text => plain(text, true) && Array.from(text).length <= 500;
+const slug = text => plain(text) && /^[a-z0-9][a-z0-9:_-]*$/.test(text);
 
 function validRule(r) {
-  if (r?.key === "FlatModifier") {
-    return exact(r, ["key", "selector", "type", "value"]) &&
-      ["ac", "fortitude", "reflex", "will", "perception", "attack-roll", "damage"].includes(r.selector) &&
-      ["status", "circumstance", "item", "untyped"].includes(r.type) &&
-      integer(r.value, -20, 20) && r.value !== 0;
+  if (!r || !optionalList(r, "predicate", 16, slug)) return false;
+  const shape = (...fields) => exact(r, ["key", ...fields], ["predicate"]);
+  if (r.key === "RollOption") {
+    return shape("domain", "option") && ["all", "attack-roll", "damage", "skill-check"].includes(r.domain) &&
+      slug(r.option);
   }
-  return exact(r, ["key", "type", "value"]) && ["Resistance", "Weakness"].includes(r.key) &&
-    damageTypes.includes(r.type) && integer(r.value, 1, 50);
+  if (r.key === "DamageDice") {
+    return shape("selector", "diceNumber", "dieSize", "damageType") &&
+      ["damage", "strike-damage"].includes(r.selector) && integer(r.diceNumber, 1, 20) &&
+      ["d4", "d6", "d8", "d10", "d12"].includes(r.dieSize) && damageTypes.includes(r.damageType);
+  }
+  if (r.key === "FlatModifier") {
+    return shape("selector", "type", "value") &&
+      ["ac", "fortitude", "reflex", "will", "perception", "attack-roll", "damage", "saving-throw",
+        "skill-check", "initiative", "speed", "strike-attack-roll", "strike-damage"].includes(r.selector) &&
+      ["status", "circumstance", "item", "untyped"].includes(r.type) &&
+      (r.value === "@actor.level" || (integer(r.value, -20, 20) && r.value !== 0));
+  }
+  return shape("type", "value") && ["Resistance", "Weakness"].includes(r.key) &&
+    damageTypes.includes(r.type) && r.type !== "untyped" && (r.value === "@actor.level" || integer(r.value, 1, 50));
+}
+
+export const FREE_ACTION = "◇ Free action";
+export const REACTION = "↩︎ Reaction";
+
+function validCost(cost) {
+  return cost === "reaction" || integer(cost, 0, 3);
+}
+
+function costLabel(cost) {
+  if (cost === "reaction") return REACTION;
+  return cost === 0 ? FREE_ACTION : "Cost " + cost;
+}
+
+// In PF2e v14 the type carries the distinction between free, reaction and passive.
+// A null action count alone never identifies a free action.
+function abilityFields(cost) {
+  if (cost === undefined) return { actionType:{ value:"passive" }, actions:{ value:null } };
+  if (cost === 0) return { actionType:{ value:"free" }, actions:{ value:null } };
+  if (cost === "reaction") return { actionType:{ value:"reaction" }, actions:{ value:null } };
+  return { actionType:{ value:"action" }, actions:{ value:cost } };
 }
 
 function validFeature(f, action = false) {
   const required = action ? ["name", "cost", "description"] : ["name", "description"];
-  return exact(f, required, ["rules"]) && plain(f.name) && plain(f.description, true) &&
-    Array.from(f.description).length <= 500 && (!action || (integer(f.cost, 1, 3) && f.description.trim())) &&
-    optionalList(f, "rules", 6, validRule);
+  return exact(f, required, action ? ["rules", "trigger", "requirements", "frequency"] : ["rules"]) &&
+    plain(f.name) && detail(f.description) && (!action || (validCost(f.cost) && f.description.trim())) &&
+    optional(f, "trigger", detail) && optional(f, "requirements", detail) &&
+    optional(f, "frequency", freq => exact(freq, ["max", "per"]) && integer(freq.max, 1, 100) &&
+      typeof freq.per === "string" && Object.hasOwn(frequencies, freq.per)) &&
+    optionalList(f, "rules", 32, validRule);
 }
+
+const condition = text => detail(text) && text.trim() && Array.from(text).length <= 160;
+const category = value => ["persistent", "precision", "splash"].includes(value);
+const validDamage = row => typeof row.damage === "string" && damageTypes.includes(row.damage_type) &&
+  /^(?:[1-9][0-9]{0,2}|(?:[1-9]|[1-4][0-9]|50)d(?:4|6|8|10|12)(?:[+-](?:0|[1-9][0-9]?|100))?)$/.test(row.damage);
+const primary = ["strike", "attack", "damage", "damage_type"];
+const strikeOptions = ["attack_traits", "damage_category", "damage_condition", "extra_damage"];
 
 function validStrike(s) {
-  return exact(s, ["name", "attack", "damage", "damage_type"]) && plain(s.name) &&
-    integer(s.attack, -10, 60) && typeof s.damage === "string" &&
-    /^(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?$/.test(s.damage) &&
-    damageTypes.includes(s.damage_type);
+  return exact(s, ["name", "attack", "damage", "damage_type"], strikeOptions) && plain(s.name) &&
+    integer(s.attack, -10, 60) && validDamage(s) && optional(s, "damage_category", category) &&
+    optional(s, "damage_condition", condition) &&
+    optionalList(s, "attack_traits", 256, trait => slug(trait) && !trait.includes(":")) &&
+    optionalList(s, "extra_damage", 256, row => exact(row, ["damage", "damage_type"], ["category", "condition"]) &&
+      validDamage(row) && optional(row, "category", category) && optional(row, "condition", condition));
 }
 
-function primaryStrike(d) {
-  return { name: d.strike, attack: d.attack, damage: d.damage, damage_type: d.damage_type };
+function strikes(d) {
+  const result = [];
+  if ([...primary, ...strikeOptions].some(key => Object.hasOwn(d, key))) {
+    const strike = { name:d.strike, attack:d.attack, damage:d.damage, damage_type:d.damage_type };
+    for (const key of strikeOptions) if (Object.hasOwn(d, key)) strike[key] = d[key];
+    result.push(strike);
+  }
+  return result.concat(d.attacks ?? []);
+}
+
+function validCasting(row) {
+  return exact(row, ["name", "mode", "dc", "attack"], ["tradition", "slots", "spells"]) && plain(row.name) &&
+    ["prepared", "spontaneous", "innate", "focus", "ritual"].includes(row.mode) &&
+    ((row.mode === "ritual" && !Object.hasOwn(row, "tradition")) ||
+      ["arcane", "divine", "occult", "primal"].includes(row.tradition)) &&
+    integer(row.dc, 0, 100) && integer(row.attack, -10, 60) &&
+    optionalList(row, "slots", 11, n => integer(n, 0, 99)) &&
+    optionalList(row, "spells", 256, spell => exact(spell, ["name", "rank"], ["uses"]) && plain(spell.name) &&
+      integer(spell.rank, 0, 10) && optional(spell, "uses", n => integer(n, 1, 99)));
 }
 
 function valid(d) {
-  if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true)) return false;
+  if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true) ||
+      new TextEncoder().encode(JSON.stringify(d)).length > 30000) return false;
   if (d.kind === "item") {
     return exact(d, [...common, "level", "price_gp", "rarity", "bulk"], ["item_type", "traits", "rules"]) &&
       (!Object.hasOwn(d, "item_type") || ["equipment", "treasure"].includes(d.item_type)) &&
-      optionalList(d, "traits", 16, plain) && optionalList(d, "rules", 6, validRule) &&
+      optionalList(d, "traits", 256, plain) && optionalList(d, "rules", 32, validRule) &&
       integer(d.level, 0, 30) && integer(d.price_gp, 0, 1000000) &&
       ["common", "uncommon", "rare", "unique"].includes(d.rarity) &&
       ["0", "L", "1", "2", "3", "4", "5"].includes(d.bulk);
   }
   if (d.kind === "monster") {
-    const fields = [...common, ...modifiers, "level", "hp", "ac", "speed", "strike", "damage", "damage_type"];
-    return exact(d, fields, ["adjustment", "traits", "languages", "skills", "attacks", "actions", "items", "passives", "effects"]) &&
+    const fields = [...common, ...modifiers, "level", "hp", "ac", "speed"];
+    const options = [...primary, ...strikeOptions, "adjustment", "traits", "languages", "skills", "attacks",
+      "actions", "items", "passives", "effects", "immunities", "resistances", "weaknesses", "speeds",
+      "senses", "skill_modifiers", "spellcasting"];
+    const list = (key, check) => optionalList(d, key, 256, check);
+    return exact(d, fields, options) &&
       integer(d.level, -1, 25) && integer(d.hp, 1, 5000) && integer(d.ac, 1, 80) &&
       integer(d.speed, 0, 200) && modifiers.every(key => integer(d[key], -10, 60)) &&
-      validStrike(primaryStrike(d)) && optionalList(d, "attacks", 6, validStrike) &&
-      (!Object.hasOwn(d, "adjustment") || ["weak", "normal", "elite"].includes(d.adjustment)) &&
-      optionalList(d, "traits", 16, plain) && optionalList(d, "languages", 16, plain) &&
-      optionalList(d, "skills", 12, s => exact(s, ["name", "modifier"]) && plain(s.name) && integer(s.modifier, -10, 60)) &&
-      optionalList(d, "actions", 8, a => validFeature(a, true)) &&
-      ["items", "passives", "effects"].every(key => optionalList(d, key, 8, validFeature));
+      optional(d, "attacks", rows => Array.isArray(rows) && integer(rows.length, 1, 10)) &&
+      strikes(d).length <= 10 && strikes(d).every(validStrike) &&
+      optional(d, "adjustment", n => ["weak", "normal", "elite"].includes(n)) &&
+      list("traits", plain) && list("languages", plain) &&
+      list("skills", s => exact(s, ["name", "modifier"]) && plain(s.name) && integer(s.modifier, -10, 60)) &&
+      list("actions", a => validFeature(a, true)) &&
+      ["items", "passives", "effects"].every(key => list(key, validFeature)) &&
+      list("immunities", r => exact(r, ["name"]) && plain(r.name)) &&
+      ["resistances", "weaknesses"].every(key => list(key, r => exact(r, ["name", "value"]) &&
+        plain(r.name) && integer(r.value, 1, 999))) &&
+      list("speeds", r => exact(r, ["name", "value"]) && ["fly", "swim", "climb", "burrow"].includes(r.name) &&
+        integer(r.value, 1, 500)) &&
+      list("senses", r => exact(r, ["name", "acuity"], ["range"]) && plain(r.name) &&
+        ["precise", "imprecise", "vague"].includes(r.acuity) && optional(r, "range", n => integer(n, 1, 5000))) &&
+      list("skill_modifiers", r => exact(r, ["name", "modifier", "condition"]) && plain(r.name) &&
+        integer(r.modifier, -50, 100) && condition(r.condition)) &&
+      list("spellcasting", validCasting);
   }
   return d.kind === "encounter" && exact(d, [...common, "party_level", "party_size", "creatures"]) &&
     integer(d.party_level, 1, 20) && integer(d.party_size, 1, 12) &&
@@ -105,7 +189,66 @@ function resolveLabels(d) {
     if (slug && !skills.has(slug)) skills.set(slug, { base:modifier });
     else custom.push("Skill · " + name + " · " + modifier);
   }
-  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom };
+  const attributes = {}, senses = [], lines = [];
+  for (const { name, modifier, condition } of d.skill_modifiers ?? []) {
+    const slug = knownSlug(config?.skills, name);
+    const text = "Conditional skill · " + name + " · " + modifier + " · " + condition;
+    if (!slug) custom.push(text);
+    else {
+      if (!skills.has(slug)) skills.set(slug, { base:null });
+      (skills.get(slug).special ??= []).push({ base:modifier, label:condition });
+      lines.push(text);
+    }
+  }
+  for (const [key, dictionary] of [["immunities", config?.immunityTypes], ["resistances", config?.resistanceTypes],
+    ["weaknesses", config?.weaknessTypes]]) {
+    for (const { name, value } of d[key] ?? []) {
+      const type = knownSlug(dictionary, name);
+      const text = [key, name, value].filter(v => v !== undefined).join(" · ");
+      if (!type || type === "custom") custom.push(text);
+      else {
+        (attributes[key] ??= []).push(value === undefined ? { type } : { type, value });
+        lines.push(text);
+      }
+    }
+  }
+  for (const { name, acuity, range } of d.senses ?? []) {
+    const type = knownSlug(config?.senses, name);
+    const text = "Sense · " + name + " · " + acuity + (range ? " · " + range + " ft" : "");
+    if (!type) custom.push(text);
+    else {
+      senses.push({ type, acuity, range:range ?? null });
+      lines.push(text);
+    }
+  }
+  const speed = { value:d.speed };
+  for (const { name, value } of d.speeds ?? []) {
+    (speed.otherSpeeds ??= []).push({ type:name, value });
+    lines.push("Speed · " + name + " · " + value + " ft");
+  }
+  const attacks = strikes(d).map(attack => {
+    const values = [];
+    for (const trait of attack.attack_traits ?? []) {
+      const slug = knownSlug(config?.npcAttackTraits, trait);
+      if (slug) values.push(slug);
+      else custom.push(attack.name + " · Attack trait · " + trait);
+    }
+    return { attack, values };
+  });
+  // Names are never resolved to spells, macros or UUIDs. The v14 ritual
+  // collection is synthetic and has no writable spellcastingEntry.
+  for (const row of d.spellcasting ?? []) {
+    const text = [row.name, row.mode, row.tradition, "DC " + row.dc, "Attack " + row.attack,
+      row.slots && "Slots by rank 0+ " + row.slots.join("/")].filter(Boolean).join(" · ");
+    if (row.mode === "ritual") custom.push("Ritual plan · " + text);
+    else lines.push("Spellcasting entry · " + text);
+    for (const spell of row.spells ?? []) {
+      custom.push(row.name + " · Rank " + spell.rank + " · " + spell.name +
+        (spell.uses ? " · Uses " + spell.uses : ""));
+    }
+  }
+  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom,
+    attributes, speed, senses, lines, attacks };
 }
 
 // PF2e derives maximum HP, level and modifiers from the base NPC. As in
@@ -118,14 +261,29 @@ function currentHP({ hp, level, adjustment }) {
 
 function ruleSummary(feature) {
   return (feature.rules ?? []).map(r =>
-    "  Rule · " + [r.key, r.selector, r.type, r.value].filter(v => v !== undefined).join(" · "));
+    "  Rule · " + [r.key, r.selector, r.type, r.value, r.domain, r.option, r.diceNumber, r.dieSize, r.damageType,
+      r.predicate && "When all · " + r.predicate.join(" AND ")].filter(v => v !== undefined).join(" · "));
+}
+
+function components(a) {
+  return [{ damage:a.damage, damage_type:a.damage_type, category:a.damage_category, condition:a.damage_condition },
+    ...(a.extra_damage ?? [])];
+}
+
+function damageLabel(row) {
+  const text = [row.damage, row.damage_type, row.category].filter(Boolean).join(" ");
+  return row.condition ? "Manual damage · " + text + " · Only when " + row.condition : text;
+}
+
+function actionNotes(f) {
+  return [f.trigger && "Trigger · " + f.trigger, f.requirements && "Requirements · " + f.requirements].filter(Boolean);
 }
 
 function summary(d, labels) {
   const labelLines = [];
   if (labels.traits.length) labelLines.push("Traits · " + labels.traits.join(", "));
   if (labels.languages.length) labelLines.push("Languages · " + labels.languages.join(", "));
-  for (const [name, skill] of Object.entries(labels.skills)) labelLines.push("Skill · " + name + " · " + skill.base);
+  for (const [name, skill] of Object.entries(labels.skills)) if (skill.base !== null) labelLines.push("Skill · " + name + " · " + skill.base);
   for (const text of labels.custom) labelLines.push("Text only · " + text);
   if (d.kind === "item") return [
     "Level " + d.level + " · " + d.rarity, d.price_gp + " gp · Bulk " + d.bulk,
@@ -135,12 +293,15 @@ function summary(d, labels) {
     "Base level " + d.level + " · HP " + d.hp + " · AC " + d.ac + " · Speed " + d.speed + " ft",
     "Adjustment · " + (d.adjustment ?? "normal") + " · Starting HP " + currentHP(d),
     "Fort " + d.fortitude + " · Ref " + d.reflex + " · Will " + d.will + " · Perception " + d.perception,
-    ...labelLines,
-    ...[primaryStrike(d), ...(d.attacks ?? [])].map(a =>
-      a.name + " · Attack " + a.attack + " · " + a.damage + " " + a.damage_type),
+    ...labels.lines, ...labelLines,
+    ...labels.attacks.map(({attack, values}) =>
+      attack.name + " · Attack " + attack.attack + " · " + components(attack).map(damageLabel).join(" + ") +
+      (values.length ? " · " + values.join(", ") : "")),
     ...Object.entries({ actions:"Action", items:"Equipment", passives:"Passive", effects:"Unlimited effect" })
       .flatMap(([field, label]) => (d[field] ?? []).flatMap(f => [
-        label + " · " + f.name + (f.cost ? " · Cost " + f.cost : "") + "\n" + f.description,
+        label + " · " + f.name + (field === "actions" ? " · " + costLabel(f.cost) : "") + "\n" + f.description,
+        ...actionNotes(f),
+        ...(f.frequency ? ["Frequency · " + f.frequency.max + " per " + f.frequency.per] : []),
         ...ruleSummary(f)
       ]))
   ];
@@ -154,20 +315,44 @@ function summary(d, labels) {
 
 function ruleFields(feature) {
   if (!feature.rules) return {};
-  // PF2e v14 expects lists for FlatModifier selectors and IWR types.
-  return { rules: feature.rules.map(({ key, type, selector, value }) => key === "FlatModifier" ?
-    { key, type, selector:[selector], value } : { key, type:[type], value }) };
+  return { rules: feature.rules.map(r => {
+    const { key, type, selector, value } = r;
+    const fields = r.predicate ? { key, predicate:[...r.predicate] } : { key };
+    if (key === "RollOption") return { ...fields, domain:r.domain, option:r.option };
+    if (key === "DamageDice") return { ...fields, selector:[selector], diceNumber:r.diceNumber,
+      dieSize:r.dieSize, damageType:r.damageType };
+    if (key === "FlatModifier") return { ...fields, type, selector:[selector], value };
+    return { ...fields, type:[type], value };
+  }) };
 }
 
-function npcItems(d, html) {
-  const items = [primaryStrike(d), ...(d.attacks ?? [])].map(a => ({
-    name: a.name, type: "melee", system: {
-      bonus: { value: a.attack }, damageRolls: { primary: { damage: a.damage, damageType: a.damage_type } }
+function npcItems(d, html, labels) {
+  const items = labels.attacks.map(({attack, values}) => {
+    const damageRolls = {}, notes = [];
+    let i = 0;
+    for (const row of components(attack)) {
+      // A free-text condition must never be turned into an unconditional roll.
+      if (row.condition) notes.push(html(damageLabel(row)));
+      else {
+        const roll = { damage:row.damage, damageType:row.damage_type };
+        if (row.category) roll.category = row.category;
+        damageRolls[i === 0 ? "primary" : "part" + i] = roll;
+        i++;
+      }
     }
-  }));
+    const system = { bonus:{ value:attack.attack }, damageRolls };
+    if (values.length) system.traits = { value:values };
+    if (notes.length) system.description = { value:notes.join("") };
+    return { name:attack.name, type:"melee", system };
+  });
   for (const field of ["actions", "items", "passives", "effects"]) {
     for (const feature of d[field] ?? []) {
-      const system = { description:{ value:html(feature.description) }, ...ruleFields(feature) };
+      const value = actionNotes(feature).map(html).join("") + html(feature.description);
+      const system = { description:{ value }, ...ruleFields(feature) };
+      if (feature.frequency) {
+        const { max, per } = feature.frequency;
+        system.frequency = { value:max, max, per:frequencies[per] };
+      }
       let type;
       if (field === "items") {
         type = "equipment";
@@ -177,11 +362,20 @@ function npcItems(d, html) {
         system.duration = { unit:"unlimited", value:-1, expiry:null, sustained:false };
       } else {
         type = "action";
-        system.actionType = { value:field === "actions" ? "action" : "passive" };
-        system.actions = { value:feature.cost ?? null };
+        Object.assign(system, abilityFields(field === "actions" ? feature.cost : undefined));
       }
       items.push({ name:feature.name, type, system });
     }
+  }
+  for (const row of d.spellcasting ?? []) {
+    if (row.mode === "ritual") continue;
+    const slots = {};
+    for (const [rank, max] of (row.slots ?? []).entries()) {
+      slots["slot" + rank] = { value:max, max, prepared:[] };
+    }
+    items.push({ type:"spellcastingEntry", name:row.name, system:{
+      prepared:{ value:row.mode }, tradition:{ value:row.tradition }, spelldc:{ dc:row.dc, value:row.attack }, slots
+    } });
   }
   return items;
 }
@@ -204,11 +398,12 @@ function documentFor(d, escape, labels) {
     type: "Actor", label: "PF2e NPC", data: { name, ownership, type: "npc", system: {
       details: { level: { value: d.level }, privateNotes: description,
         languages: { value: labels.languages, details: "" } },
-      attributes: { hp: { value: currentHP(d), max: d.hp }, ac: { value: d.ac }, speed: { value: d.speed },
+      attributes: { hp: { value: currentHP(d), max: d.hp }, ac: { value: d.ac }, speed: labels.speed,
+        ...labels.attributes,
         adjustment: d.adjustment === "normal" ? null : d.adjustment ?? null },
-      traits: { value: labels.traits }, skills: labels.skills, perception: { mod: d.perception },
+      traits: { value: labels.traits }, skills: labels.skills, perception: { mod: d.perception, senses:labels.senses },
       saves: { fortitude: { value: d.fortitude }, reflex: { value: d.reflex }, will: { value: d.will } }
-    }, items: npcItems(d, html) }
+    }, items: npcItems(d, html, labels) }
   };
   // A roster contains names, not authoritative actor IDs. Do not resolve them
   // by name, spawn tokens, alter initiative or activate a combat.
@@ -234,7 +429,7 @@ function candidate(actor, level) {
 }
 
 function localOptions(d, escape) {
-  if (d.item_type === "treasure" || d.actions?.length >= 8) return;
+  if (d.item_type === "treasure" || d.actions?.length >= 256) return;
   if (d.kind === "item") return {
     content: '<label>Item type <select name="gear"><option value="equipment">Equipment</option>' +
       '<option value="treasure">Treasure</option></select></label>',
@@ -243,11 +438,14 @@ function localOptions(d, escape) {
   if (d.kind === "monster") return {
     content: `<details><summary>Add an action</summary>
       <label>Action name <input name="ability" maxlength="80"></label>
-      <label>Cost <select name="cost"><option>1</option><option>2</option><option>3</option></select></label>
+      <label>Cost <select name="cost"><option>1</option><option>2</option><option>3</option><option value="0">${FREE_ACTION}</option>
+        <option value="reaction">${REACTION}</option></select></label>
       <label>Description <textarea name="description" maxlength="1000"></textarea></label></details>`,
     select(fields) {
       const name = fields?.ability?.value.trim(), text = fields?.description?.value.trim();
-      return name || text ? { action:{ name, text, cost:Number(fields?.cost?.value) } } : true;
+      const raw = fields?.cost?.value;
+      const cost = ["0", "1", "2", "3"].includes(raw) ? Number(raw) : raw;
+      return name || text ? { action:{ name, text, cost } } : true;
     }
   };
   const choices = d.creatures.map(c => {
@@ -288,12 +486,12 @@ function customise(d, proposal, preview, selection, escape) {
     preview.text = [...summary(d, labels), "", d.description].join("\n");
   } else if (d.kind === "monster" && selection.action) {
     const { name, text, cost } = selection.action;
-    if (!plain(name) || !text || text.length > 1000 || !plain(text, true) || !integer(cost, 1, 3)) return false;
+    if (!plain(name) || !text || text.length > 1000 || !plain(text, true) || !validCost(cost)) return false;
     data.items.push({ name, type:"action", system:{
-      actionType:{ value:"action" }, actions:{ value:cost },
+      ...abilityFields(cost),
       description:{ value:"<p>" + escape(text).replaceAll("\n", "<br>") + "</p>" }
     } });
-    preview.text += "\n\nAdditional action · " + name + " · Cost " + cost + "\n" + text;
+    preview.text += "\n\nAdditional action · " + name + " · " + costLabel(cost) + "\n" + text;
   } else if (d.kind === "encounter" && selection.refs) {
     if (!selection.refs.every(ref => ref.actor)) return false;
     preview.text += "\n\nWorld NPCs · Journal links only";

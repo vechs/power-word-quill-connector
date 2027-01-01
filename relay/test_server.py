@@ -27,6 +27,10 @@ EVENT = {"id": "roll1", "user": "Archie", "token": "Kelemvor", "kind": "hero_poi
          "text": "Reroll with Hero Point · 15", "total": 15}
 
 
+def mechanics_fixture():
+    return json.loads((Path(__file__).resolve().parents[1] / "tests" / "pf2e-mechanics.json").read_text())
+
+
 def member(user, token, world="game"):
     return {"id": user, "name": user, "token": "Character",
             "verifier": sha256(f"cn-v1:{world}:{user}:{token}".encode()).hexdigest()}
@@ -424,16 +428,16 @@ class Session(RelayFixture):
         draft = {"kind": "item", "name": "Shell", "description": "A magic shell. " * 32, "system": "pf2e",
                  "level": 1, "price_gp": 0, "rarity": "rare", "bulk": "L"}
         request = {"op": "wizard", "draft": draft}
-        for command in [{"op": "list"}, request]:
+        for command in [{"op": "list"}, request, {"op": "wizard", "draft": mechanics_fixture()}]:
             async with self.client.ws_connect(route, origin=PORTAL) as client:
                 await client.send_json(auth)
                 self.assertEqual(await client.receive_json(timeout=2), {"op": "ready"})
                 await self.library(THREE, 409)
                 await client.send_json(command)
                 packet = await gm.receive_json(timeout=2)
-                if command == request:
+                if command["op"] == "wizard":
                     self.assertEqual(packet["wizard"], 1)
-                    self.assertEqual(packet["request"], request)
+                    self.assertEqual(packet["request"], command)
                     response = {"op": "result", "status": "created"}
                     await gm.send_json({"library": 2, "session": packet["session"], "invalidate": True})
                     await gm.send_json({"library": 2, "session": packet["session"],
@@ -442,9 +446,43 @@ class Session(RelayFixture):
                 else:
                     self.assertEqual(await client.receive_json(timeout=2), {"op": "result", "status": "failed"})
                 self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
-                if command == request:
+                if command["op"] == "wizard":
                     packet = await gm.receive_json(timeout=2)
                 self.assertTrue(packet["close"])
+
+    def test_wizard_v14_shared_mechanics_fixture(self):
+        example = mechanics_fixture()
+
+        def valid(**patch):
+            return valid_wizard({"op": "wizard", "draft": {**example, **patch}})
+
+        self.assertTrue(valid())
+        pacifist = example.copy()
+        del pacifist["attacks"]
+        self.assertTrue(valid_wizard({"op": "wizard", "draft": pacifist}))
+        attack, action, entry = example["attacks"][0], example["actions"][0], example["spellcasting"][0]
+        primary = dict(strike="Fin", damage="50d12+100", damage_type="untyped", attack=4,
+                       damage_condition="When in the water", damage_category="splash")
+        self.assertTrue(valid(attacks=[attack]*10))
+        self.assertTrue(valid(**primary, attacks=[attack]*9))
+        self.assertFalse(valid(**primary, attacks=[attack]*10))
+        self.assertTrue(valid(actions=[dict(action, rules=[action["rules"][0]]*32)]))
+        for patch in [
+            dict(attack=4), dict(damage_condition="orphan"), dict(attacks=[attack]*11),
+            dict(attacks=[dict(attack, damage="51d4")]), dict(attacks=[dict(attack, damage_condition=" ")]),
+            dict(attacks=[dict(attack, extra_damage=[dict(damage="1", damage_type="void", condition="[[1d20]]")])]),
+            dict(actions=[dict(action, trigger="@UUID[Actor.Bad]")]),
+            dict(actions=[dict(action, frequency=dict(max=True, per="day"))]),
+            dict(actions=[dict(action, rules=[dict(action["rules"][0], predicate=[dict(any=["x"])])])]),
+            dict(actions=[dict(action, rules=[dict(action["rules"][0], option="[[Roll]]")])]),
+            dict(actions=[dict(action, rules=[dict(example["passives"][0]["rules"][1], diceNumber=21)])]),
+            dict(senses=[dict(name="Scent", acuity="unknown")]), dict(speeds=[dict(name="swim", value=0)]),
+            dict(spellcasting=[dict(entry, slots=[1]*12)]), dict(spellcasting=[dict(entry, tradition=None)]),
+            dict(spellcasting=[dict(entry, spells=[dict(name="Bad", rank=11)])]),
+            dict(preserved=[dict(name="Shell", kind="action", data={})]),
+            dict(items=[dict(name="Light", description="光"*500)]*22),
+        ]:
+            self.assertFalse(valid(**patch))
 
     def test_wizard_action_and_treasure_schema(self):
         def valid(**draft):
@@ -455,12 +493,18 @@ class Session(RelayFixture):
         monster = dict(kind="monster", level=1, hp=10, ac=12, speed=20, attack=4, perception=3,
                        fortitude=3, reflex=2, will=1, strike="Bite", damage="1d4", damage_type="piercing")
         action = dict(name="Dazzle", cost=2, description="Flash")
-        self.assertTrue(valid(**monster, actions=[action] * 8))
-        for bad in ([], None, [action]*9, [dict(action, cost=True)], [dict(action, flags={})],
+        self.assertTrue(valid(**monster, actions=[action] * 256))
+        self.assertTrue(valid(**monster, actions=[dict(action, cost=0)]))
+        self.assertFalse(valid(**monster, passives=[dict(action, cost=0)]))
+        self.assertTrue(valid(**monster, actions=[dict(action, cost="reaction")]))
+        self.assertFalse(valid(**monster, passives=[dict(action, cost="reaction")]))
+        for cost in (None, False, "0", "Reaction", "reaction ", "passive", "free", -1, 4):
+            self.assertFalse(valid(**monster, actions=[dict(action, cost=cost)]))
+        for bad in ([], None, [action]*257, [dict(action, cost=True)], [dict(action, flags={})],
                     [dict(action, description="@UUID[Actor.X]")], [dict(action, description="x"*501)]):
             self.assertFalse(valid(**monster, actions=bad))
 
-    def test_wizard_permits_only_numeric_pf2e_rules_and_typed_components(self):
+    def test_wizard_permits_only_closed_pf2e_rules_and_typed_components(self):
         def valid(draft):
             return valid_wizard(dict(op="wizard", draft=dict(system="pf2e", name="Crab", description="", **draft)))
 
@@ -477,16 +521,16 @@ class Session(RelayFixture):
                        items=[feature], passives=[feature], effects=[feature])
         self.assertTrue(valid(item))
         self.assertTrue(valid(monster))
-        for bad in ([], [bonus] * 7, [{}], [dict(bonus, value=0)], [dict(bonus, value=True)],
-                    [dict(bonus, value="@actor.level")], [dict(bonus, selector="all")], [dict(bonus, predicate=[])],
+        for bad in ([], [bonus] * 33, [{}], [dict(bonus, value=0)], [dict(bonus, value=True)],
+                    [dict(bonus, value="@actor.level+1")], [dict(bonus, selector="all")], [dict(bonus, predicate=[])],
                     [dict(bonus, key="GrantItem")], [dict(resistance, value=51)], [dict(weakness, type="custom")]):
             self.assertFalse(valid(dict(item, rules=bad)))
             for field in ("actions", "passives", "items", "effects"):
                 self.assertFalse(valid(dict(monster, **{field: [dict(monster[field][0], rules=bad)]})))
         for override in [dict(adjustment="strong"), dict(skills=[dict(name="Roll", modifier=61)]),
-                         dict(languages=["Common"] * 17), dict(traits=[{"name": "aquatic"}]),
+                         dict(languages=["Common"] * 257), dict(traits=[{"name": "aquatic"}]),
                          dict(attacks=[dict(attack, damage="1d6+@mod")]), dict(items=[dict(feature, uuid="Item.x")]),
-                         dict(passives=[dict(feature, description="@UUID[Item.X]")]), dict(effects=[feature] * 9)]:
+                         dict(passives=[dict(feature, description="@UUID[Item.X]")]), dict(effects=[feature] * 257)]:
             self.assertFalse(valid(dict(monster, **override)))
 
     def test_wizard_accepts_only_bounded_pf2e_records(self):

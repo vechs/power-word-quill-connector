@@ -597,6 +597,15 @@ test("system stat adapters are numeric and limited to the appropriate game and g
   assert.deepEqual(await values(item), { Range: "20", Reach: "5" });
   game.system.id = "pf2e";
   assert.deepEqual(await values(item), { Hardness: "5", "Hit points": "10 / 20", Actions: "2" });
+  item.system.actions.value = null;
+  item.system.actionType = { value:"free" };
+  assert.equal((await values(item)).Actions, "◇ Free action");
+  item.system.actionType.value = "reaction";
+  assert.equal((await values(item)).Actions, "↩︎ Reaction");
+  for (const value of ["passive", "action", undefined]) {
+    item.system.actionType.value = value;
+    assert.equal((await values(item)).Actions, undefined);
+  }
   assert.deepEqual(await values(actor), { "Class DC": "18", Focus: "1 / 2" });
   for (const uncertain of [{ identification: {} }, { identified: "unknown" }, { identified: { value: null } }]) {
     Object.assign(item.system, uncertain);

@@ -112,6 +112,56 @@ test("local treasure and additional actions require a second exact review and on
   }
 });
 
+test("reviewed PWQ and local free actions stay distinct from passive abilities in v14", async () => {
+  const { controls, writes, send } = setup();
+  const pending = send({ ...monster, actions:[{ name:"Mist", description:"Fade.", cost:0 }],
+    passives:[{ name:"Shell", description:"Hardened." }] });
+  assert.match(controls[0].options.content, /Mist · ◇ Free action/);
+  assert.match(controls[0].options.content, /<option value="0">◇ Free action<\/option>/);
+  customise(controls[0], { ability:"Dash", cost:"0", description:"Run." });
+  await Promise.resolve();
+  assert.equal(writes.length, 0);
+  assert.match(controls[1].options.content, /Additional action · Dash · ◇ Free action/);
+  controls[1].choose("publish");
+  assert.equal((await pending).status, "created");
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].data.items.slice(1).map(({name, system}) =>
+    [name, system.actionType.value, system.actions.value]),
+    [["Mist", "free", null], ["Shell", "passive", null], ["Dash", "free", null]]);
+});
+
+test("reviewed PWQ and local reactions retain their type without counting actions", async () => {
+  const { controls, writes, send } = setup();
+  const pending = send({ ...monster, actions:[{ name:"Catch", description:"When you fall.", cost:"reaction" }] });
+  assert.match(controls[0].options.content, /Catch · ↩︎ Reaction/);
+  assert.match(controls[0].options.content, /<option value="reaction">↩︎ Reaction<\/option>/);
+  customise(controls[0], { ability:"Leap", cost:"reaction", description:"When the bell rings." });
+  await Promise.resolve();
+  assert.equal(writes.length, 0);
+  assert.match(controls[1].options.content, /Additional action · Leap · ↩︎ Reaction/);
+  controls[1].choose("publish");
+  assert.equal((await pending).status, "created");
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].data.items.slice(1).map(({name, system}) =>
+    [name, system.actionType.value, system.actions.value]),
+    [["Catch", "reaction", null], ["Leap", "reaction", null]]);
+});
+
+test("absent or coerced costs cannot create free actions or reactions", async () => {
+  for (const cost of [undefined, null, false, "", " ", "0", -1, 4, "Reaction", "reaction ", "passive", "free"]) {
+    const { controls, writes, send } = setup();
+    const action = { name:"Mist", description:"Fade.", cost };
+    assert.equal((await send({ ...monster, actions:[action] })).status, "failed");
+    assert.equal(controls.length, 0);
+    if (cost !== "0") {
+      const pending = send(monster);
+      customise(controls[0], { ability:"Mist", cost, description:"Fade." });
+      assert.equal((await pending).status, "failed");
+    }
+    assert.equal(writes.length, 0);
+  }
+});
+
 test("invalid local actions cannot lead to a create", async () => {
   for (const fields of [{ ability:"Bad", cost:"9", description:"Mist" },
       { ability:"Bad", cost:"1", description:"@UUID[Actor.other]" }, { ability:"Missing" }]) {
@@ -243,18 +293,18 @@ test("equipment traits and rules survive review and reproject on a GM switch to 
 
 test("nested automation is closed and bounded before opening any GM dialog", async () => {
   const { send, controls, writes } = setup();
-  for (const rules of [[], null, [null], Array(7).fill(modifier), [{ ...modifier, value:0 }], [{ ...modifier, value:true }],
+  for (const rules of [[], null, [null], Array(33).fill(modifier), [{ ...modifier, value:0 }], [{ ...modifier, value:true }],
     [{ ...modifier, selector:"all" }], [{ ...modifier, key:"GrantItem" }], [{ ...resistance, type:"custom" }],
-    [{ ...weakness, value:51 }], [{ ...modifier, value:"@actor.level" }], [{ ...modifier, predicate:[] }]]) {
+    [{ ...weakness, value:51 }], [{ ...modifier, value:"@actor.level+1" }], [{ ...modifier, predicate:[] }]]) {
     assert.equal((await send({ ...item, rules })).status, "failed");
     for (const field of ["actions", "items", "passives", "effects"]) {
       const row = field === "actions" ? { ...feature, cost:1, rules } : { ...feature, rules };
       assert.equal((await send({ ...monster, [field]:[row] })).status, "failed");
     }
   }
-  for (const fields of [{ actions:Array(9).fill({ ...feature, cost:1 }) }, { items:[{ ...feature, flags:{} }] },
+  for (const fields of [{ actions:Array(257).fill({ ...feature, cost:1 }) }, { items:[{ ...feature, flags:{} }] },
     { adjustment:null }, { skills:[{ name:"Swim", modifier:61 }] }, { traits:["@UUID[Item.X]"] },
-    { languages:Array(17).fill("Common") }, { attacks:[{ ...strike, damage:"1d20+@level" }] }]) {
+    { languages:Array(257).fill("Common") }, { attacks:[{ ...strike, damage:"1d20+@level" }] }]) {
     assert.equal((await send({ ...monster, ...fields })).status, "failed");
   }
   assert.equal(controls.length + writes.length, 0);

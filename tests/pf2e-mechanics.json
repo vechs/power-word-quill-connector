@@ -1,0 +1,29 @@
+{
+  "name":"Lantern ray","kind":"monster","system":"pf2e","description":"Glows under the pier.",
+  "level":4,"hp":52,"ac":20,"speed":15,"fortitude":8,"will":8,"reflex":10,"perception":9,
+  "attacks":[
+    {"name":"Fin","attack":11,"attack_traits":["agile","lantern-trait"],"damage":"2d6-1","damage_type":"slashing",
+      "extra_damage":[{"damage":"1d4","damage_type":"bleed","category":"persistent"},
+        {"damage":"5","damage_type":"sonic","category":"precision","condition":"Target is swimming"}]},
+    {"name":"Beacon","attack":10,"damage":"1d8","damage_type":"spirit","damage_condition":"Only in fog"}
+  ],
+  "immunities":[{"name":"poison"}],"resistances":[{"name":"fire","value":4}],
+  "weaknesses":[{"name":"cold","value":2}],"speeds":[{"name":"swim","value":30}],
+  "senses":[{"name":"scent","acuity":"imprecise","range":20}],
+  "skill_modifiers":[{"name":"Athletics","modifier":15,"condition":"When swimming"}],
+  "actions":[{"name":"Brilliant ripple","cost":"reaction","trigger":"An ally dives & swims",
+      "requirements":"In water","description":"The ray shines.","frequency":{"max":2,"per":"10-minutes"},
+      "rules":[{"key":"RollOption","domain":"all","option":"ray:lit","predicate":["self:in-water"]}]}],
+  "passives":[{"name":"Lantern","description":"The ray glows.","rules":[
+    {"key":"FlatModifier","selector":"saving-throw","value":"@actor.level","type":"status","predicate":["ray:lit","target:trait:fire"]},
+    {"key":"DamageDice","selector":"strike-damage","damageType":"vitality","dieSize":"d8","diceNumber":2,"predicate":["ray:lit"]},
+    {"key":"Weakness","type":"void","value":"@actor.level","predicate":["ray:lit"]}]}],
+  "spellcasting":[
+    {"name":"Beacon magic","mode":"prepared","tradition":"arcane","dc":18,"attack":9,"slots":[0,2,1],
+      "spells":[{"name":"Sea light","rank":1,"uses":2}]},
+    {"name":"Surge","mode":"innate","tradition":"primal","dc":20,"attack":10},
+    {"name":"Spark","mode":"spontaneous","tradition":"divine","dc":22,"attack":11},
+    {"name":"Pulse","mode":"focus","tradition":"occult","dc":24,"attack":12},
+    {"name":"Long tide","mode":"ritual","dc":0,"attack":0,"spells":[{"name":"Rekindle","rank":2}]}
+  ]
+}

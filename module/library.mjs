@@ -1,6 +1,6 @@
 // Opt-in requests run on the paired user's Foundry client. A GM's projection
 // and journal review never transit a player's socket or the chat feed.
-import { createWizard } from "./wizard.mjs";
+import { createWizard, FREE_ACTION, REACTION } from "./wizard.mjs";
 import { clean } from "./events.mjs";
 import { inspectPack, packLink, packList } from "./packs.mjs";
 
@@ -581,7 +581,10 @@ function itemBody(item, resolve) {
     const { hardness, hp, actions } = system;
     if (numeric(hardness) && hardness > 0) detail("Hardness", hardness);
     if (numeric(hp?.value) && numeric(hp.max) && hp.max > 0) detail("Hit points", hp.value + " / " + hp.max);
-    if (Number.isInteger(actions?.value) && [1, 2, 3].includes(actions.value)) detail("Actions", actions.value);
+    const kind = system.actionType?.value;
+    if (kind === "free" && actions?.value === null) detail("Actions", FREE_ACTION);
+    else if (kind === "reaction" && actions?.value === null) detail("Actions", REACTION);
+    else if ((kind === "action" || kind === undefined) && [1, 2, 3].includes(actions?.value)) detail("Actions", actions.value);
     const bounded = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
     if (item.type === "weapon") {
       const damage = system.damage;

@@ -325,7 +325,20 @@ def valid_wizard(request):
     def integer(value, low, high):
         return type(value) is int and low <= value <= high
 
-    damage_types = ("slashing", "piercing", "bludgeoning", "fire", "cold", "electricity")
+    damage_types = ("slashing", "piercing", "bludgeoning", "bleed", "acid", "cold", "electricity", "fire",
+                    "sonic", "force", "vitality", "void", "mental", "poison", "spirit", "untyped")
+
+    def shape(obj, required, optional=()):
+        return type(obj) is dict and set(obj).difference(optional) == required
+
+    def detail(value):
+        return text(value, True) and len(value) <= 500
+
+    def condition(value):
+        return detail(value) and 1 <= len(value) <= 160 and bool(value.strip())
+
+    def slug(value):
+        return text(value) and re.fullmatch(r"[a-z0-9][a-z0-9:_-]*", value) is not None
 
     def optional_list(obj, key, limit, check):
         if key not in obj:
@@ -334,32 +347,88 @@ def valid_wizard(request):
         return type(rows) is list and 1 <= len(rows) <= limit and all(check(row) for row in rows)
 
     def rule(r):
-        if type(r) is not dict:
+        if type(r) is not dict or not optional_list(r, "predicate", 16, slug):
             return False
+        keys = set(r) - {"predicate"}
+        if r.get("key") == "RollOption":
+            return (keys == {"key", "domain", "option"} and
+                    r["domain"] in ("all", "attack-roll", "damage", "skill-check") and slug(r["option"]))
+        if r.get("key") == "DamageDice":
+            return (keys == {"key", "selector", "diceNumber", "dieSize", "damageType"} and
+                    r["selector"] in ("damage", "strike-damage") and integer(r["diceNumber"], 1, 20) and
+                    r["dieSize"] in ("d4", "d6", "d8", "d10", "d12") and r["damageType"] in damage_types)
         if r.get("key") == "FlatModifier":
-            return (set(r) == {"key", "selector", "type", "value"} and
-                    r["selector"] in ("ac", "fortitude", "reflex", "will", "perception", "attack-roll", "damage") and
+            return (keys == {"key", "selector", "type", "value"} and
+                    r["selector"] in ("ac", "fortitude", "reflex", "will", "perception", "attack-roll",
+                                      "damage", "saving-throw", "skill-check", "initiative", "speed",
+                                      "strike-attack-roll", "strike-damage") and
                     r["type"] in ("status", "circumstance", "item", "untyped") and
-                    integer(r["value"], -20, 20) and r["value"] != 0)
-        return (set(r) == {"key", "type", "value"} and r["key"] in ("Resistance", "Weakness") and
-                r["type"] in damage_types and integer(r["value"], 1, 50))
+                    (r["value"] == "@actor.level" or (integer(r["value"], -20, 20) and r["value"] != 0)))
+        return (keys == {"key", "type", "value"} and r["key"] in ("Resistance", "Weakness") and
+                r["type"] in damage_types and r["type"] != "untyped" and
+                (r["value"] == "@actor.level" or integer(r["value"], 1, 50)))
+
+    def frequency(row):
+        return (shape(row, {"max", "per"}) and integer(row["max"], 1, 100) and
+                row["per"] in ("turn", "round", "minute", "10-minutes", "hour", "day", "week", "month", "year"))
 
     def feature(row, action=False):
         required = {"name", "description", "cost"} if action else {"name", "description"}
-        return (type(row) is dict and set(row) - {"rules"} == required and
-                text(row["name"]) and text(row["description"], True) and len(row["description"]) <= 500 and
-                (not action or (integer(row["cost"], 1, 3) and row["description"].strip())) and
-                optional_list(row, "rules", 6, rule))
+        optional = {"rules", "trigger", "requirements", "frequency"} if action else {"rules"}
+        return (shape(row, required, optional) and text(row["name"]) and detail(row["description"]) and
+                (not action or ((integer(row["cost"], 0, 3) or row["cost"] == "reaction") and row["description"].strip())) and
+                all(k not in row or detail(row[k]) for k in ("trigger", "requirements")) and
+                ("frequency" not in row or frequency(row["frequency"])) and optional_list(row, "rules", 32, rule))
 
     def skill(row):
-        return (type(row) is dict and set(row) == {"name", "modifier"} and text(row["name"]) and
-                integer(row["modifier"], -10, 60))
+        return (shape(row, {"name", "modifier"}) and text(row["name"]) and integer(row["modifier"], -10, 60))
+
+    def special(row):
+        return (shape(row, {"name", "modifier", "condition"}) and text(row["name"]) and
+                integer(row["modifier"], -50, 100) and condition(row["condition"]))
+
+    def defense(row):
+        return shape(row, {"name", "value"}) and text(row["name"]) and integer(row["value"], 1, 999)
+
+    def speed(row):
+        return (shape(row, {"name", "value"}) and row["name"] in ("fly", "swim", "climb", "burrow") and
+                integer(row["value"], 1, 500))
+
+    def sense(row):
+        return (shape(row, {"name", "acuity"}, {"range"}) and text(row["name"]) and
+                row["acuity"] in ("precise", "imprecise", "vague") and
+                ("range" not in row or integer(row["range"], 1, 5000)))
+
+    def spell(row):
+        return (shape(row, {"name", "rank"}, {"uses"}) and text(row["name"]) and integer(row["rank"], 0, 10) and
+                ("uses" not in row or integer(row["uses"], 1, 99)))
+
+    def casting(row):
+        return (shape(row, {"name", "mode", "dc", "attack"}, {"tradition", "slots", "spells"}) and
+                text(row["name"]) and row["mode"] in ("prepared", "spontaneous", "innate", "focus", "ritual") and
+                ((row["mode"] == "ritual" and "tradition" not in row) or
+                 row.get("tradition") in ("arcane", "divine", "occult", "primal")) and
+                integer(row["dc"], 0, 100) and integer(row["attack"], -10, 60) and
+                optional_list(row, "slots", 11, lambda n: integer(n, 0, 99)) and
+                optional_list(row, "spells", 256, spell))
+
+    def damage(row, prefix=""):
+        return (type(row["damage"]) is str and row["damage_type"] in damage_types and
+                re.fullmatch(r"(?:[1-9][0-9]{0,2}|(?:[1-9]|[1-4][0-9]|50)d(?:4|6|8|10|12)(?:[+-](?:0|[1-9][0-9]?|100))?)",
+                             row["damage"]) is not None and
+                (prefix+"category" not in row or row[prefix+"category"] in ("persistent", "precision", "splash")) and
+                (prefix+"condition" not in row or condition(row[prefix+"condition"])))
+
+    def extra(row):
+        return shape(row, {"damage", "damage_type"}, {"category", "condition"}) and damage(row)
+
+    strike_options = {"attack_traits", "extra_damage", "damage_category", "damage_condition"}
 
     def strike(row):
-        return (type(row) is dict and set(row) == {"name", "attack", "damage", "damage_type"} and
-                text(row["name"]) and integer(row["attack"], -10, 60) and type(row["damage"]) is str and
-                re.fullmatch(r"(?:[1-9]|10)d(?:4|6|8|10|12)(?:\+(?:0|[1-9][0-9]?|100))?", row["damage"]) is not None and
-                row["damage_type"] in damage_types)
+        return (shape(row, {"name", "attack", "damage", "damage_type"}, strike_options) and
+                text(row["name"]) and integer(row["attack"], -10, 60) and damage(row, "damage_") and
+                optional_list(row, "attack_traits", 256, lambda t: slug(t) and ":" not in t) and
+                optional_list(row, "extra_damage", 256, extra))
 
     if type(request) is not dict or set(request) != {"op", "draft"} or request["op"] != "wizard":
         return False
@@ -368,25 +437,40 @@ def valid_wizard(request):
     if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
             not text(d.get("description"), True)):
         return False
+    try:
+        if len(json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode()) > 30000:
+            return False
+    except (ValueError, TypeError, RecursionError):
+        return False
     if d.get("kind") == "item":
         return (set(d) - {"item_type", "traits", "rules"} == common | {"level", "price_gp", "rarity", "bulk"} and
-                optional_list(d, "traits", 16, text) and optional_list(d, "rules", 6, rule) and
+                optional_list(d, "traits", 256, text) and optional_list(d, "rules", 32, rule) and
                 d.get("item_type", "equipment") in ("equipment", "treasure") and
                 integer(d["level"], 0, 30) and integer(d["price_gp"], 0, 1000000) and
                 d["rarity"] in ("common", "uncommon", "rare", "unique") and
                 d["bulk"] in ("0", "L", "1", "2", "3", "4", "5"))
     if d.get("kind") == "monster":
-        stats = {"fortitude", "reflex", "will", "perception", "attack"}
-        optional = {"adjustment", "traits", "languages", "skills", "attacks", "actions", "items", "passives", "effects"}
-        return (set(d) - optional == common | stats | {"level", "hp", "ac", "speed", "strike", "damage", "damage_type"} and
+        stats = {"fortitude", "reflex", "will", "perception"}
+        primary = {"strike", "attack", "damage", "damage_type"} | strike_options
+        has_strike = not primary.isdisjoint(d)
+        if has_strike:
+            row = {k: d[k] for k in primary if k in d}
+            row["name"] = row.pop("strike", None)
+            if not strike(row):
+                return False
+        lists = {
+            "traits": text, "languages": text, "skills": skill, "skill_modifiers": special,
+            "actions": lambda row: feature(row, action=True), "passives": feature, "effects": feature,
+            "items": feature, "immunities": lambda row: shape(row, {"name"}) and text(row["name"]),
+            "resistances": defense, "weaknesses": defense, "senses": sense, "speeds": speed, "spellcasting": casting,
+        }
+        optional = primary | {"adjustment", "attacks"} | set(lists)
+        return (shape(d, common | stats | {"level", "hp", "ac", "speed"}, optional) and
                 integer(d["level"], -1, 25) and integer(d["hp"], 1, 5000) and integer(d["ac"], 1, 80) and
                 integer(d["speed"], 0, 200) and all(integer(d[k], -10, 60) for k in stats) and
-                strike(dict(name=d["strike"], attack=d["attack"], damage=d["damage"], damage_type=d["damage_type"])) and
                 d.get("adjustment", "normal") in ("weak", "normal", "elite") and
-                all(optional_list(d, key, 16, text) for key in ("traits", "languages")) and
-                optional_list(d, "skills", 12, skill) and optional_list(d, "attacks", 6, strike) and
-                optional_list(d, "actions", 8, lambda row: feature(row, action=True)) and
-                all(optional_list(d, key, 8, feature) for key in ("items", "passives", "effects")))
+                optional_list(d, "attacks", 9 if has_strike else 10, strike) and
+                all(optional_list(d, key, 256, check) for key, check in lists.items()))
     return (d.get("kind") == "encounter" and set(d) == common | {"party_level", "party_size", "creatures"} and
             integer(d["party_level"], 1, 20) and integer(d["party_size"], 1, 12) and
             type(d["creatures"]) is list and 1 <= len(d["creatures"]) <= 12 and
