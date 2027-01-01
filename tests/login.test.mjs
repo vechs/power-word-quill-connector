@@ -209,16 +209,23 @@ test("clipboard setup requires this player, world, relay and explicit approval",
 test("only an active full PF2e GM advertises a connector version to a negotiating relay", async () => {
   globalThis.CONST = { USER_ROLES: { GAMEMASTER:4 } };
   for (const [role, system, wizard, expected, art] of [[4,"pf2e",1,true], [4,"pf2e",1,true,true], [3,"pf2e",1,false],
-    [4,"dnd5e",1,false], [4,"pf2e",undefined,false]]) {
+    [4,"dnd5e",1,false], [4,"other",1,false], [4,"pf2e",undefined,false]]) {
     local.clear();
     legacy.set(moduleId + ".table.boss.gm", JSON.stringify({token:gmKey,url}));
     const user = {...gm,role};
     const host = await login(user,user);
     game.system.id = system;
     game.modules = new Map([[moduleId, {version:"1.2.3"}]]);
+    if (role === 4 && system === "pf2e") assert.match(host.dialog().content, /Connect the active GM/);
     const ws = host.sockets[0];
     ws.onopen();
     ws.onmessage({data:JSON.stringify({ready:true, library:2, wizard, ...(art ? {wizardGrant:true,wizardArtwork:1} : {})})});
+    const hints = host.dialog().content;
+    if (role === 3) assert.doesNotMatch(hints, /Wizard review/);
+    else if (system === "dnd5e") assert.match(hints, /manual drafts/);
+    else if (system === "other") assert.match(hints, /requires a PF2e world/);
+    else if (art) assert.match(hints, /Signed Wizard review connected/);
+    else assert.match(hints, /has not enabled signed Wizard review/);
     assert.deepEqual(ws.sent.slice(1).map(s => JSON.parse(s)).filter(x => x.wizard),
       expected ? [{wizard:1,connector:"1.2.3", ...(art ? {wizardArtwork:1} : {})}] : []);
     host.hooks.pagehide();

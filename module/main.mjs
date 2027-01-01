@@ -18,6 +18,22 @@ let status = "Offline", waitingForGM = false;
 let connectedWorld;
 let lastRoster, library, wizardReview, detailedRolls = false, styledRolls = false, showDice = false;
 
+// Local UI hint only. Current role and negotiated handlers remain authoritative.
+function wizardHint() {
+  if (!fullGM()) return "";
+  if (game.system?.id !== "pf2e") {
+    return game.system?.id === "dnd5e"
+      ? "D&D 5e supports manual drafts in PWQ. Wizard export requires PF2e."
+      : "Wizard export requires a PF2e world.";
+  }
+  if (!ready || socket?.readyState !== WebSocket.OPEN || connectedWorld?.id !== game.world.id ||
+      connectedWorld.user !== game.user.id || connectedWorld.role !== role())
+    return "Connect the active GM to the relay for Campaign Wizard.";
+  if (!wizardReview) return "The connected relay has not enabled signed Wizard review.";
+  if (!catalogue) return "Signed Wizard review connected. Live catalogue unavailable on this relay.";
+  return "Wizard review and live catalogue connected. Choose Configure Compendiums to manage sources.";
+}
+
 function report(message) {
   if (status === message) return;
   status = message;
@@ -264,6 +280,7 @@ Hooks.once("init", () => {
             placeholder="${saved ? "Saved · leave blank to keep" : "Enter key"}"></label>
           ${saved ? "<p>Saved in this browser. Connects automatically when you join this world.</p>" : ""}
           ${libraryForm(saved, gm)}
+          ${gm && fullGM() ? `<p>${wizardHint()}</p>` : ""}
           <details data-pwq-journals><summary>Check journal visibility</summary>
             <p role="status"></p>
             <p>World journals only. For missing pages, check permanent Observer access to the journal and page,
