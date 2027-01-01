@@ -435,6 +435,28 @@ class Session(RelayFixture):
             await client.send_json(auth)
             self.assertEqual((await client.receive(timeout=2)).data, 1008)
 
+    async def test_signed_wizard_artwork_requires_matching_origin_and_capability(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1})
+        path = "/games/api/v1/wizard/artwork/" + "a" * 64
+        command = {"op":"wizard", "draft":dict(mechanics_fixture(), artwork={"url":PORTAL + path, "sha256":"b"*64})}
+        payload = json.dumps(command, separators=(",",":"))
+        self.assertFalse(valid_wizard(command))
+        for prefix in (PORTAL + ".other", PORTAL + "/..", PORTAL + "/%2f", PORTAL + "@other"):
+            invalid = dict(command, draft=dict(command["draft"], artwork={"url":prefix + path, "sha256":"b"*64}))
+            self.assertFalse(valid_wizard(invalid, PORTAL))
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            ready = await client.receive_json(timeout=2)
+            self.assertIn("wizard_artwork",ready["features"])
+            await client.send_str(payload)
+            envelope = await gm.receive_json(timeout=2)
+            self.assertEqual(envelope["artworkOrigin"],PORTAL)
+            self.assertEqual(envelope["request"],command)
+            await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
+                                    chunk=json.dumps(dict(op="result",status="created")), last=True))
+            self.assertEqual((await client.receive_json(timeout=2))["status"],"created")
+
     async def test_signed_wizard_without_library(self):
         command = {"op":"wizard", "draft":dict(mechanics_fixture(), name="Tide · Lantern")}
         payload = json.dumps(command, ensure_ascii=False, separators=(",",":"))

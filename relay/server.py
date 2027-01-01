@@ -344,7 +344,7 @@ def wizard_links(value):
     return "]]" not in value
 
 
-def valid_wizard(request):
+def valid_wizard(request, artwork_origin=None):
     """Only closed, bounded PF2e schemas may reach a GM review dialog."""
     def text(value, description=False, links=False):
         return (type(value) is str and
@@ -473,6 +473,19 @@ def valid_wizard(request):
     if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
             not text(d.get("description"), True, links=True)):
         return False
+    if "artwork" in d:
+        art = d["artwork"]
+        if (d.get("kind") not in ("monster", "item") or not artwork_origin or
+                not artwork_origin.startswith("https://") or
+                not shape(art, {"url", "sha256"}) or type(art["sha256"]) is not str or
+                not HEX.fullmatch(art["sha256"]) or type(art["url"]) is not str or
+                len(art["url"]) > 1024 or not art["url"].startswith(artwork_origin + "/") or
+                not re.fullmatch(r"(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*/api/v1/wizard/artwork/[0-9a-f]{64}",
+                                 art["url"][len(artwork_origin):])):
+            return False
+        # Art is a separately bounded, signed transfer capability. Only the
+        # mechanics count against the editor limit. The frame is still 32 KiB.
+        d = {key: value for key, value in d.items() if key != "artwork"}
     try:
         if len(json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode()) > 30000:
             return False
@@ -1171,7 +1184,7 @@ class Library:
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
                     book_pages=False, directory=False, journal_preview=False, pf2e_kinds=False, choices=False,
-                    capabilities=None, grant=None):
+                    capabilities=None, grant=None, artwork_origin=None):
         self.wizard = wizard
         self.choices = choices
         requested = False
@@ -1203,7 +1216,7 @@ class Library:
                 elif wizard:
                     # Verify the exact frame once at dispatch. The GM may finish
                     # reviewing after grant expiry, but no second submission is valid.
-                    if (requested or not self.gm or not current() or not valid_wizard(request) or
+                    if (requested or not self.gm or not current() or not valid_wizard(request, artwork_origin if grant else None) or
                             (grant and (time.time() >= grant["expires"] or
                                         hashlib.sha256(frame.data.encode()).hexdigest() != grant["digest"]))):
                         await ws.send_json({"op": "result", "status": "failed"})
@@ -1266,6 +1279,8 @@ class Library:
                     envelope["wizard"] = 1
                     if grant:
                         envelope["wizardGrant"] = 1
+                        if "artwork" in request["draft"]:
+                            envelope["artworkOrigin"] = artwork_origin
                 if snapshot:
                     envelope["snapshot"] = 1
                 if self.sync or self.directory:
@@ -1308,6 +1323,7 @@ class WorldSession:
         self.cfg = cfg
         self.gm = None
         self.connector = None
+        self.artwork = False
         self.wizard = None
         self.spent = {}
         self.recorder = None
@@ -1325,6 +1341,8 @@ class WorldSession:
         features = ["export_folders", "encounter_set", "strike_range"] if live else []
         if live and self.wizard:
             features.append("wizard_grant")
+            if self.artwork:
+                features.append("wizard_artwork")
         return {"relay": RELAY_VERSION, "connector": live, "features": features}
 
     def redeem(self, auth):
@@ -1457,16 +1475,22 @@ class WorldSession:
                         if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
                             self.snapshots.revoke(grant.world, grant.user)
                 await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1,
-                                    "wizard": 1, "wizardGrant": bool(self.cfg.wizard_secret)})
+                                    "wizard": 1, "wizardGrant": bool(self.cfg.wizard_secret),
+                                    **({"wizardArtwork": 1} if self.cfg.wizard_secret else {})})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
-                    if type(packet) is dict and set(packet) == {"wizard", "connector"}:
+                    if type(packet) is dict and set(packet) - {"wizardArtwork"} == {"wizard", "connector"}:
                         if (self.connector is not None or type(packet["wizard"]) is not int or
                                 packet["wizard"] != 1 or type(packet["connector"]) is not str or
                                 not CONNECTOR_VERSION.fullmatch(packet["connector"])):
                             raise ValueError()
+                        if "wizardArtwork" in packet:
+                            if (not self.cfg.wizard_secret or type(packet["wizardArtwork"]) is not int or
+                                    packet["wizardArtwork"] != 1):
+                                raise ValueError()
+                            self.artwork = True
                         self.connector = packet["connector"]
                         if self.cfg.wizard_secret:
                             # This channel never enters libraries, registrations,
@@ -1505,6 +1529,7 @@ class WorldSession:
                 if self.wizard and self.wizard.reader:
                     invalid.append(self.wizard.detach())
                 self.gm = self.connector = self.wizard = None
+                self.artwork = False
                 self.recorder = None
                 await self.replace_roster({})
             else:
@@ -1864,7 +1889,8 @@ class Relay:
                     return world.wizard is bridge and world.gm is bridge.module and not (ws.closed or bridge.module.closed)
 
                 await bridge.serve(ws, current=connected, browser=True, wizard=True,
-                                   capabilities=world.capabilities(), grant=auth)
+                                   capabilities=world.capabilities(), grant=auth,
+                                   artwork_origin=origins[0] if world.artwork else None)
                 return ws
             if (type(auth) is not dict or set(auth) != {"world", "token"}
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
