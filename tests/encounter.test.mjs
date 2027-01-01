@@ -135,3 +135,69 @@ test("refresh attached directories after complete or interrupted exports, never 
     assert.deepEqual(rendered, [["journal",false],["scenes",false],["combats",false]]);
   }
 });
+
+const mej = "monks-enhanced-journal";
+function enableEnhanced(game, active = true, registered = true) {
+  game.modules = new Map([[mej, {active}]]);
+  game.documentTypes = {JournalEntryPage: registered ? ["text", mej + ".encounter"] : ["text"]};
+}
+
+test("Monk's Encounter retains a readable private page and never guesses an NPC", async () => {
+  for (const [active, registered] of [[false,true],[true,false],[true,true]]) {
+    const f = setup();
+    enableEnhanced(f.game, active, registered);
+    assert.equal((await f.export()).status, "created");
+    const book = f.game.journal.at(-1), page = book.pages[0];
+    assert.equal(page.type, "text");
+    assert.match(page.text.content, /Secret at the pier.*80 XP.*Reef guardian/);
+    assert.equal(book.ownership.default, 0);
+    assert.equal(f.game.scenes.at(-1).journal, book);
+    if (active && registered) {
+      assert.match(f.controls[0].options.content, /Monk’s Enhanced Journal/);
+      assert.equal(book.flags[mej].pagetype, "encounter");
+      assert.deepEqual(page.flags[mej], {type:"encounter",actors:{},items:{},dcs:{}});
+    } else {
+      assert.equal(book.flags[mej], undefined);
+      assert.equal(page.flags?.[mej], undefined);
+    }
+  }
+});
+
+test("Monk's Encounter uses only approved world links and combines repeated NPCs", async () => {
+  const f = setup();
+  enableEnhanced(f.game);
+  const npc = {name:"Guard",type:"npc",id:"one",uuid:"Actor.one",visible:true,
+    system:{details:{level:{value:3}}},testUserPermission:() => true};
+  f.game.actors = Object.assign([npc], {get:id => id === npc.id ? npc : undefined});
+  const creatures = [...draft.creatures, {name:"Watchman",level:3,count:1}];
+  const pending = f.run({op:"wizard",draft:{...draft,creatures}}, 1, {wizard:1});
+  const elements = {npc0:{value:"one"},npc1:{value:"one"}};
+  f.controls[0].options.buttons.find(b => b.action === "publish").callback(null, {form:{elements}});
+  await Promise.resolve();
+  assert.match(f.controls[1].options.content, /hidden Encounter roster/);
+  assert.equal(f.writes.length, 0);
+  f.controls[1].choose("publish");
+  assert.deepEqual(await pending, {op:"result",status:"created"});
+  const page = f.game.journal.at(-1).pages[0];
+  assert.deepEqual(page.flags[mej].actors, {one:{
+    id:"one",uuid:"Actor.one",name:"Guard",quantity:"3",hidden:true
+  }});
+  assert.match(page.text.content, /@UUID\[Actor.one\]/);
+  assert.equal(f.game.scenes.at(-1).tokens.length, 0);
+  assert.equal(f.game.combats.at(-1).combatants.length, 0);
+});
+
+test("changing Monk's availability or losing the private encounter flags halts the set", async () => {
+  const f = setup();
+  enableEnhanced(f.game);
+  const pending = f.export();
+  f.game.modules.get(mej).active = false;
+  assert.equal((await pending).status, "conflict");
+  assert.equal(f.writes.length, 0);
+  for (const change of [page => { delete page.flags[mej]; }, page => { page.ownership = {default:2}; }]) {
+    const g = setup((kind, book) => { if (kind === "JournalEntry") change(book.pages[0]); });
+    enableEnhanced(g.game);
+    assert.equal((await g.export()).status, "partial");
+    assert.equal(g.writes.length, 1);
+  }
+});

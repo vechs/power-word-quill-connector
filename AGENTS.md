@@ -71,6 +71,8 @@ Keep the [Owlbear selection extension](owlbear/README.md) separate from the Foun
 
 A reviewed encounter creates a private journal, a fresh inactive scene that links to it and an unstarted inactive Combat bound to that scene. Keep the Combat name generic and never use the viewed scene. Recheck every receipt. Refuse duplicate sets. Return only a status, including `partial` on interrupted document writes. Keep token placement outside the wizard wire contract. Only a reviewed set linked to exact world NPCs may offer the active full GM a separate local preview. Require explicit opt-in, the same inactive scene and combat, fresh permissions and bounded free squares. Add hidden combatants only after checking the entire hidden token batch. Never start combat, replay uncertain writes or remove tokens. Test with `node --test tests/encounter.test.mjs tests/staging.test.mjs`.
 
+For enhanced export, require the active Monk’s module and registered Encounter type throughout review. Keep a single native text page and only add reviewed GM actor links to its local roster. Never populate inventory or start a second encounter. Check both enhanced and ordinary fixtures in `tests/encounter.test.mjs`.
+
 Keep Monk’s encounter and shop descriptions restricted to live active GM reads with a recognised description tab. Project neither stock nor encounters from flags and keep these special sheets out of snapshots.
 
 Keep the opt-in test module under tests/acceptance outside every installer. Exercise both roles with synthetic data and a fresh disposable directory only.

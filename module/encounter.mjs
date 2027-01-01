@@ -5,6 +5,38 @@ import { stageEncounter, notifyStage } from "./staging.mjs";
 
 const MODULE = "power-word-quill-connector";
 const pending = new WeakMap();
+const MEJ = "monks-enhanced-journal";
+
+export function enhancedEncounter() {
+  const module = game.modules?.get(MEJ);
+  return module?.active === true && game.documentTypes?.JournalEntryPage?.includes(MEJ + ".encounter")
+    ? module : undefined;
+}
+
+// Monk's Enhanced Journal v14 stores encounters on an ordinary text page.
+// Preserve that fallback and let the module choose its own sheet at runtime.
+// Keep actor identity local to the GM's reviewed world links.
+function enhancedRoster(d, selection) {
+  const actors = new Map();
+  for (const [i, { id, name }] of (selection.refs ?? []).entries()) {
+    if (Object.hasOwn(Object.prototype, id)) throw Error("Invalid actor key");
+    const count = d.creatures[i].count + Number(actors.get(id)?.quantity ?? 0);
+    actors.set(id, { id, uuid:"Actor." + id, name, quantity:String(count), hidden:true });
+  }
+  return Object.fromEntries(actors);
+}
+
+function rosterIntact(journal, roster) {
+  const page = journal.pages.contents[0];
+  if (!Object.entries(page.ownership ?? {}).every(([id, level]) => level <= 0 || game.users.get(id)?.isGM === true))
+    return false;
+  if (!roster) return true;
+  const flags = page.flags?.[MEJ];
+  return journal.flags?.[MEJ]?.pagetype === "encounter" && flags?.type === "encounter" &&
+    Object.keys(flags.actors ?? {}).length === Object.keys(roster).length &&
+    Object.values(roster).every(row => Object.entries(row).every(([key, value]) =>
+      flags.actors[row.id]?.[key] === value));
+}
 
 // The review key depends on the validated encounter, not the browser's key
 // order, token placement options or which world NPCs the GM links. It stays
@@ -91,14 +123,20 @@ export async function createEncounter(d, data, selection, allowed, referencesCur
     const ready = () => current() && currentFolder(library, "JournalEntry") && currentFolder(maps, "Scene");
     if (!maps || !ready() || occupied()) return "conflict";
     const content = data.pages[0].text.content;
+    const flags = { [MODULE]:{ encounterKey:key } };
+    const roster = enhancedEncounter() && enhancedRoster(d, selection);
+    if (roster) {
+      flags[MEJ] = { pagetype:"encounter" };
+      data.pages[0].flags = { [MEJ]:{ type:"encounter", actors:structuredClone(roster), items:{}, dcs:{} } };
+    }
     sent = true;
     const journal = await JournalEntry.implementation.create({
-      ...data, _id:ids[0], folder:library.id, flags:{ [MODULE]:{ encounterKey:key } }
+      ...data, _id:ids[0], folder:library.id, flags
     }, { keepId:true, renderSheet:false, render:false });
     const verifiedBook = () => ready() && journal?.id === ids[0] && books.get(ids[0]) === journal &&
       journal.name === d.name && inFolder(journal, library) && privateDocument(journal) &&
       journal.flags?.[MODULE]?.encounterKey === key && journal.pages.contents.length === 1 &&
-      journal.pages.contents[0].text.content === content;
+      journal.pages.contents[0].text.content === content && rosterIntact(journal, roster);
     if (!verifiedBook() || scenes.get(ids[1]) || combats.get(ids[2])) return partial();
     const scene = await inactive("Scene", {
       _id:ids[1], name:d.name, folder:maps.id, active:false, navigation:false,

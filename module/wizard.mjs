@@ -2,7 +2,7 @@ import { validArtwork, downloadArtwork, uploadArtwork, tokenizer, matchArtwork }
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
-import { createEncounter, privateDocument } from "./encounter.mjs";
+import { createEncounter, enhancedEncounter, privateDocument } from "./encounter.mjs";
 import { placementOptions } from "./staging.mjs";
 // This module projects a closed schema. Never spread a proposal into a Document.
 const exact = (obj, fields, optional = []) => obj && typeof obj === "object" && !Array.isArray(obj) &&
@@ -513,7 +513,8 @@ function customise(d, proposal, preview, selection, escape) {
     preview.text += "\n\nAdditional action · " + name + " · " + costLabel(cost) + "\n" + text;
   } else if (d.kind === "encounter" && selection.refs) {
     if (!selection.refs.every(ref => ref.actor)) return false;
-    preview.text += "\n\nWorld NPCs · Journal links only";
+    preview.text += enhancedEncounter() ? "\n\nWorld NPCs · Journal links and hidden Encounter roster" :
+      "\n\nWorld NPCs · Journal links only";
     for (const [i, ref] of selection.refs.entries()) {
       const group = d.creatures[i];
       const line = group.count + " × " + group.name;
@@ -562,7 +563,10 @@ export async function createWizard(request, active, signal, review, escape, artw
     if (!lookup.current()) return result("conflict");
   }
   let artMatch;
-  const live = () => current() && (!lookup || lookup.current()) && (!artMatch || artMatch.current());
+  const encounter = d.kind === "encounter";
+  const enhanced = encounter && enhancedEncounter();
+  const live = () => current() && (!lookup || lookup.current()) && (!artMatch || artMatch.current()) &&
+    (!encounter || enhancedEncounter() === enhanced);
   // A requested standalone item must never silently replace a GM document
   // or make a second copy. No document identifiers leave this client.
   const reuse = async doc => {
@@ -586,7 +590,7 @@ export async function createWizard(request, active, signal, review, escape, artw
     const notes = [...lookup.notes(), ...sources.lines];
     if (notes.length) preview.text = ["Foundry references", ...notes, "", preview.text].join("\n");
   }
-  const encounter = d.kind === "encounter";
+  if (enhanced) preview.text = "Use Monk’s Enhanced Journal · Encounter. Only selected NPCs enter its roster.\n" + preview.text;
   if (encounter) preview.text = "Create a private journal and matching blank 40 × 40 square scene, " +
     "hidden from navigation. Link a new inactive, unstarted Combat named PWQ Encounter to that scene. " +
     "The current scene and active combat stay unchanged.\n\n" + preview.text;
