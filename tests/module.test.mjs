@@ -25,7 +25,7 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   const users = Object.assign([player, gm], { activeGM: gm });
   const saveHook = (name, callback) => { hooks[name] = callback; return callback; };
   Object.assign(globalThis, {
-    game: { user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
+    game: { release:{generation:14}, modules:new Map([["power-word-quill-connector",{version:"0.2.11",active:true}]]),user: player, system: { id: "pf2e" }, world: { id: "table" }, users, ready: true,
             settings: { register: (module, key, options) => {
                 assert.equal(module, "power-word-quill-connector");
                 assert.equal(options.scope, key === "relay" ? "world" : key === "events" ? "user" : "client");
@@ -44,8 +44,9 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
       delete hooks[name];
     } },
     ui: { notifications: { info() {}, error: assert.fail, warn: assert.fail } },
-    foundry: { applications: { api: { DialogV2: class { constructor(options) { this.opts = options; } } } } },
-    window: { addEventListener: saveHook },
+    foundry: { applications: { api: { DialogV2: class { constructor(options) { this.opts = options; }
+      addEventListener(event, callback) { if (event === "render") this.rendered = callback; } } } } },
+    window: { addEventListener: saveHook, location:{origin:"https://foundry.example.org"} },
     document: { querySelector: () => null },
     fetch: async (url, options) => {
       posted.push({ url, options });
@@ -89,6 +90,21 @@ test("registration uses a scoped verifier and never broadcasts the player or GM 
   assert.equal(sockets[0].sent.length, 1);
   hooks.createChatMessage(message);
   assert.deepEqual(JSON.parse(sockets[0].sent[1]), { id: "chat1", user: "User", kind: "chat", text: "Hello" });
+  const settingsPanel = new menu();
+  let check, report;
+  settingsPanel.element = {querySelector: selector => selector === "[data-pwq-check]" ?
+    {addEventListener: (_, callback) => { check = callback; }} : null};
+  settingsPanel.rendered();
+  Object.defineProperty(globalThis, "navigator", {configurable:true, value:{clipboard:{writeText: value => { report = value; }}}});
+  worldURL = relay;
+  await check();
+  assert.ok(report.startsWith("PWQ-CHECK "));
+  const snapshot = JSON.parse(report.slice(10));
+  assert.deepEqual(snapshot, {role:"player", library:false, protocol:1, generation:14,
+    version:"0.2.11",relay,world:"table",origin:"https://foundry.example.org",time:snapshot.time});
+  assert.ok(Number.isSafeInteger(snapshot.time));
+  worldURL = "";
+  await assert.rejects(check(), /Save and connect/);
   const dialog = new menu().opts;
   assert.match(dialog.content, /recorder subscribed/);
   assert.match(dialog.content, /Saved in this browser/);

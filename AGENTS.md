@@ -6,6 +6,8 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 
 ## Browser module
 
+- Export setup checks only on request for the current connected identity. Never copy a key, verifier, ticket, name, user ID or document into the check. Keep registration and permission decisions independent of diagnostic checks.
+
 - Keep the module ID and storage namespace `power-word-quill-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.
 - Keep clipboard setup player-only, require confirmation and recheck the exact account, world and GM-configured relay. Reject changed addresses before applying a registration.
 - The public relay address is a world setting. Store only the scoped player verifier on the User document. Keep the GM secret in the relay config and GM browser. Revocation and token rotation must invalidate old registrations. Keep authentication data out of URLs, logs, chat and release assets.

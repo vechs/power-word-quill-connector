@@ -13,6 +13,7 @@ let socket, retry, handshake, encounters, listening = false, ready = false, gene
 let rejections = 0;
 let history = new EventHistory();
 let status = "Offline", waitingForGM = false;
+let connectedWorld;
 let lastRoster, library, detailedRolls = false, styledRolls = false, showDice = false;
 
 function report(message) {
@@ -204,6 +205,33 @@ async function unregister() {
   }
 }
 
+// Explicit, local snapshot for the setup assistant. Never copy settings,
+// user identifiers, verifiers, ticket material or document information.
+async function copySetupCheck() {
+  const module = game.modules?.get(MODULE);
+  const world = connectedWorld;
+  if (!module?.active || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(module.version)) {
+    return ui.notifications.warn("Check the installed PWQ connector version and enable it in this world.");
+  }
+  if (!ready || socket?.readyState !== WebSocket.OPEN || !world ||
+      world.id !== game.world.id || world.user !== game.user.id || world.role !== role() ||
+      world.url !== game.settings.get(MODULE, "relay") || !game.users.activeGM ||
+      (game.user.isGM ? game.users.activeGM.id !== world.user :
+        game.user.getFlag(MODULE, "verifier") !== world.verifier)) {
+    return ui.notifications.warn("Save and connect with the active GM online before copying a setup check.");
+  }
+  try {
+    await navigator.clipboard.writeText("PWQ-CHECK " + JSON.stringify({
+      version: module.version, generation: game.release.generation, protocol: PROTOCOL,
+      relay: world.url, world: world.id, origin: window.location.origin, role: world.role,
+      library: Boolean(library?.valid()), time: Date.now()
+    }));
+    ui.notifications.info("Setup check copied. Return to PWQ and choose Check clipboard within five minutes.");
+  } catch {
+    ui.notifications.error("Could not copy the setup check. Check clipboard permissions.");
+  }
+}
+
 Hooks.once("init", () => {
   game.settings.register(MODULE, "relay", {
     name: "Relay URL", scope: "world", config: false, type: String, default: ""
@@ -238,6 +266,12 @@ Hooks.once("init", () => {
             <p>World journals only. For missing pages, check permanent Observer access to the journal and page,
               the page type and any Enhanced Journal description settings. Media opens in Foundry.</p>
           </details>
+          <details><summary>Verify setup in PWQ</summary>
+            <p>After connecting, copy a check for this world and paste it using Check clipboard in PWQ.
+            This includes the world ID, server and relay addresses, software versions, role and library status.
+            It cannot sign anyone in.</p>
+            <button type="button" data-pwq-check>Copy setup check</button>
+          </details>
           ${gm && !fullGM() ? "" : filterForm()}`,
         buttons: [
           { action: "save", label: "Save and connect", callback: (_, button) => register(button) },
@@ -253,6 +287,7 @@ Hooks.once("init", () => {
         ]
       });
       this.addEventListener?.("render", () => {
+        this.element.querySelector("[data-pwq-check]")?.addEventListener("click", copySetupCheck);
         const details = this.element.querySelector("[data-pwq-journals]");
         details?.addEventListener("toggle", () => {
           if (!details.open) return;
@@ -309,6 +344,7 @@ function stop(message = "Offline") {
   clearTimeout(retry);
   clearTimeout(handshake);
   waitingForGM = ready = listening = detailedRolls = styledRolls = showDice = false;
+  connectedWorld = undefined;
   lastRoster = undefined;
   encounters = undefined;
   library?.close();
@@ -396,6 +432,7 @@ async function connect(version) {
     if (protocol !== PROTOCOL || !HEX.test(ticket)) return fail(UPGRADE);
     report("Opening a secure WebSocket…");
     const ws = new WebSocket(url.replace(/^https:/, "wss:") + "/v1/module");
+    const identity = { id: game.world.id, user: game.user.id, role: role(), url, verifier: hash };
     socket = ws;
     handshake = setTimeout(() => fail("Relay handshake timed out. Check WebSocket proxying.", backoff), 12000);
     ws.onopen = () => {
@@ -414,6 +451,7 @@ async function connect(version) {
         if (data?.ready !== true) return fail(UPGRADE);
         clearTimeout(handshake);
         ready = true;
+        connectedWorld = identity;
         detailedRolls = data.rolls === 1;
         failures = rejections = 0;
         ui.notifications.info("PW: Quill (Relay) connected.");

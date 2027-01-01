@@ -182,6 +182,12 @@ In [Foundry Setup](https://foundryvtt.com/article/modules/) open **Add-on Module
 
 For manual installation, run `python3 package.py` and extract `power-word-quill-connector.zip` into `Data/modules/`. This archive includes the enclosing module directory. Check that `Data/modules/power-word-quill-connector/module.json` exists, then restart Foundry.
 
+## Check a PWQ browser connection
+
+Use **Connect Foundry** in PWQ's campaign relay settings. A managed campaign owner copies the relay address and private GM key into the active GM's connector. Share the campaign settings with members to enable players. Each player uses their own **Copy player setup**.
+
+After **Save and connect**, reopen **Configure relay → Verify setup in PWQ → Copy setup check**. In PWQ choose **Verify connection → Check clipboard** within five minutes. A check contains the relay and Foundry origins, world ID, role, version numbers, library state and time. It excludes credentials, user IDs, player names and documents. Keep it private. It only describes the current registration at copy time. Check actual document access in the PWQ library.
+
 ## Connect the table
 
 1. Enable **PW: Quill (Connector)** in the world.
