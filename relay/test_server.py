@@ -45,6 +45,20 @@ def bearer(key):
 
 
 class Configuration(unittest.TestCase):
+    def test_mounted_world_keys(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "key"
+            config = Path(tmp) / "config.yaml"
+            config.write_text(f"foundry_origin: {ORIGIN}\nworld: game\ngm_secret: '{GM}'\ngm_secret_file: key\n")
+            with patch.dict("os.environ", PWQ_RELAY_GM_SECRET_game=SECOND_GM):
+                self.assertEqual(Config.read(config).worlds[0].gm_secret, SECOND_GM)
+                file.write_text(THREE+"\n")
+                self.assertEqual(Config.read(config).worlds[0].gm_secret, THREE)
+                file.write_text("")
+                with self.assertRaises(ValueError):
+                    Config.read(config)
+
     def test_wizard_keys_are_distinct(self):
         for invalid in ("", "a", GM, SECOND_GM, WIZARD_KEY):
             with self.assertRaises(ValueError):

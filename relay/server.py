@@ -124,12 +124,29 @@ class Config:
             raise ValueError("Expected a configuration mapping.")
         if any(key in data and data[key] is None for key in ("tls_key", "tls_certificate")):
             raise ValueError("Omit both TLS settings for proxy termination.")
-        # Accept existing single-world deployments.
-        if "worlds" not in data and "world" in data and "gm_secret" in data:
-            data["worlds"] = [{"world": data.pop("world"), "gm_secret": data.pop("gm_secret"),
-                               "wizard_secret": data.pop("wizard_secret", None)}]
+        # Scope overrides by world ID, never by array order.
+        if "worlds" not in data and "world" in data:
+            keys = ("world", "gm_secret", "wizard_secret", "gm_secret_file", "wizard_secret_file")
+            data["worlds"] = [{k: data.pop(k) for k in keys if k in data}]
         if not isinstance(data.get("worlds"), list):
             raise ValueError("Expected a list of worlds.")
+        for row in data["worlds"]:
+            if not isinstance(row, dict) or not valid_id(row.get("world")):
+                raise ValueError("Invalid world configuration.")
+            for name in ("gm_secret", "wizard_secret"):
+                key = "PWQ_RELAY_" + name.upper() + "_" + row["world"]
+                if key in os.environ:
+                    row[name] = os.environ[key]
+                filename = os.environ.get(key + "_FILE", row.pop(name + "_file", None))
+                if filename is None:
+                    continue
+                if not isinstance(filename, str) or not filename:
+                    raise ValueError("Invalid world credential file.")
+                try:
+                    row[name] = (path.parent / filename).read_text(encoding="utf-8").rstrip("\r\n")
+                except FileNotFoundError:
+                    if not row.get(name):
+                        raise ValueError("Missing world credential file.") from None
         if "snapshots" in data:
             if type(data["snapshots"]) is not dict:
                 raise ValueError("Omit snapshots or supply private storage settings.")
@@ -2147,12 +2164,24 @@ def main():
                              help="Delete a user's saved copies with the relay stopped and exit")
     maintenance.add_argument("--snapshot-manifest", nargs=2, metavar=("WORLD", "USER"),
                              help="Print a read-only inventory of keyed hashes of saved copies and exit")
+    maintenance.add_argument("--check-config", action="store_true", help="Validate configuration without opening sockets")
+    maintenance.add_argument("--print-config", action="store_true", help="Show anonymous configuration status")
     args = parser.parse_args()
-    path = args.config
+    path = Path(os.environ.get("PWQ_CONFIG_FILE", args.config))
     try:
         cfg = Config.read(path)
     except (TypeError, ValueError, yaml.YAMLError, OSError):
         raise SystemExit("Invalid relay config. Check the example and the quoted GM key.") from None
+    if args.check_config or args.print_config:
+        if args.print_config:
+            print(json.dumps({"worlds": len(cfg.worlds),
+                              "wizard_bindings": sum(bool(w.wizard_secret) for w in cfg.worlds),
+                              "tls": bool(cfg.tls_key), "snapshots": bool(cfg.snapshots),
+                              "browser_origins": len(cfg.pwq_origins)}))
+        else:
+            cfg.tls_context(path.parent)
+            print("Relay configuration valid.")
+        return
     scope = args.clear_snapshots or args.snapshot_manifest
     if scope and (not cfg.snapshots or not all(valid_id(value) for value in scope)):
         raise SystemExit("Configure snapshots and supply a world and user ID.")

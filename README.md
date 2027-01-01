@@ -499,3 +499,17 @@ Foundry still requires the GM to review the specific proposal.
 Proxy WebSocket upgrades for `/v2/browser-catalogue` with the existing exact
 PWQ origin allowlist and per-world wizard signing key. This channel does not
 use player credentials, offline snapshots or publication permission.
+
+### Mounted world credentials
+
+Set `PWQ_CONFIG_FILE` to override the relay's YAML path. Each world accepts
+`gm_secret_file` and `wizard_secret_file` relative to that file or absolute.
+For a world named `game`, environment overrides are `PWQ_RELAY_GM_SECRET_game`
+and `PWQ_RELAY_WIZARD_SECRET_game`, each with an optional `_FILE` suffix.
+Use the exact world ID. Prefer YAML file references for IDs that are awkward
+in a shell. A mounted file takes priority over inline settings. Only a missing
+file with a configured inline value falls back. Existing validation still
+requires distinct keys. Restart the relay after changing credentials.
+
+Run `python relay/server.py config.yaml --check-config` to validate locally or
+`--print-config` for counts without paths, world names or credentials.
