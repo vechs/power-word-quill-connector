@@ -117,3 +117,21 @@ test("pre-create hooks veto activation, scene reassignment and nonzero rounds be
     assert.equal(game.combat.id, "old");
   }
 });
+
+test("refresh attached directories after complete or interrupted exports, never on rejection", async () => {
+  for (const interrupt of [false, true]) {
+    const f = setup(type => { if (interrupt && type === "Scene") throw Error("interrupted"); });
+    const rendered = [];
+    for (const name of ["journal", "scenes", "combats"]) {
+      f.game[name].render = force => {
+        rendered.push([name, force]);
+        if (name === "journal") throw Error("extension failed");
+        if (name === "scenes") return Promise.reject(Error("render failed"));
+      };
+    }
+    await f.export(draft, false);
+    assert.deepEqual(rendered, []);
+    assert.equal((await f.export()).status, interrupt ? "partial" : "created");
+    assert.deepEqual(rendered, [["journal",false],["scenes",false],["combats",false]]);
+  }
+});

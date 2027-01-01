@@ -1,4 +1,4 @@
-import { currentFolder, exportFolder, inFolder } from "./exports.mjs";
+import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
 import { createEncounter, privateDocument } from "./encounter.mjs";
 import { placementOptions } from "./staging.mjs";
 // This module projects a closed schema. Never spread a proposal into a Document.
@@ -546,7 +546,13 @@ export async function createWizard(request, active, signal, review, escape) {
   const folder = await exportFolder(type, allowed);
   if (!folder || !allowed() || !currentFolder(folder, type)) return result("conflict");
   data.folder = folder.id;
-  const created = await foundry.documents[type].implementation.create(data);
+  const directory = type === "Actor" ? game.actors : game.items;
+  let created;
+  try {
+    created = await foundry.documents[type].implementation.create(data);
+  } finally {
+    refreshExports(directory);
+  }
   if (!created) return result("failed");
   if (!current() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");

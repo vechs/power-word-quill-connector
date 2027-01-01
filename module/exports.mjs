@@ -38,3 +38,13 @@ export async function exportFolder(type, current) {
     pending.delete(type);
   }
 }
+
+// Re-render attached Foundry sidebars and popouts, never open a sheet or
+// switch scenes. A UI extension failing to redraw must not alter a receipt.
+export function refreshExports(...collections) {
+  for (const collection of collections) {
+    try {
+      Promise.resolve(collection?.render?.(false)).catch(() => {});
+    } catch { /* Another sidebar may still be able to refresh. */ }
+  }
+}

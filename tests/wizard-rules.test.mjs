@@ -147,3 +147,15 @@ test("the GM never sees malformed structured mechanics or preserved records", as
   assert.deepEqual(controls, []);
   assert.deepEqual(writes, []);
 });
+
+test("GM creation refreshes only the relevant item or actor directory", async () => {
+  for (const draft of [item, monster]) {
+    const f = setup(), rendered = [];
+    for (const name of ["actors","items"]) f.game[name].render = force => rendered.push([name,force]);
+    const pending = f.send(draft);
+    assert.deepEqual(rendered, []);
+    f.controls[0].choose("publish");
+    assert.equal((await pending).status, "created");
+    assert.deepEqual(rendered, [[draft === item ? "items" : "actors",false]]);
+  }
+});

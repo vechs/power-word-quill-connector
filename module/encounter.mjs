@@ -1,6 +1,6 @@
 // One-shot creation in Foundry v14. There is no transaction across these
 // collections. Never update, delete or retry after an uncertain receipt.
-import { currentFolder, exportFolder, inFolder } from "./exports.mjs";
+import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
 import { stageEncounter, notifyStage } from "./staging.mjs";
 
 const MODULE = "power-word-quill-connector";
@@ -121,12 +121,13 @@ export async function createEncounter(d, data, selection, allowed, referencesCur
     if (selection.stage) {
       // The following local opt-in is separate from the relay receipt.
       void stageEncounter(d, selection, target, () => intact(target) && referencesCurrent(), escape)
-        .then(notifyStage);
+        .then(notifyStage).finally(() => refreshExports(scenes, combats));
     }
     return "created";
   } catch {
     return sent ? partial() : "failed";
   } finally {
     inProgress.delete(key);
+    if (sent) refreshExports(books, scenes, combats);
   }
 }
