@@ -328,12 +328,29 @@ def sequence(value):
     return type(value) is int and 0 < value < 2**53
 
 
+def wizard_links(value):
+    """Only named references in descriptions, never raw enrichers or rolls."""
+    if "[[[" in value or "]]]" in value or "]]{" in value:
+        return False
+    while "[[" in value:
+        before, _, tail = value.partition("[[")
+        token, end, value = tail.partition("]]")
+        name, sep, kind = token.partition("|")
+        if (not end or "]]" in before or not 1 <= len(name) <= 80 or name != name.strip() or
+                not name[0].isalpha() or re.match(r"[Dd][0-9]", name) or
+                any(unicodedata.category(c)[0] not in "LMN" and c not in " '’‘-–—&.,:()" for c in name) or
+                (sep and not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,31}", kind))):
+            return False
+    return "]]" not in value
+
+
 def valid_wizard(request):
     """Only closed, bounded PF2e schemas may reach a GM review dialog."""
-    def text(value, description=False):
+    def text(value, description=False, links=False):
         return (type(value) is str and
                 (len(value) <= 3000 if description else 1 <= len(value) <= 80 and value.strip() == value) and
-                not re.search(r"[<>]|@[\w.:-]+\s*\[|\[\[|\]\]|\{\{|[a-fA-F0-9]{64}", value) and
+                not re.search(r"[<>]|@[\w.:-]+\s*\[|\{\{|[a-fA-F0-9]{64}", value) and
+                (wizard_links(value) if links else "[[" not in value and "]]" not in value) and
                 not any(unicodedata.category(c) in ("Cc", "Cf", "Cs") and
                         not (description and c == "\n") for c in value))
 
@@ -390,7 +407,8 @@ def valid_wizard(request):
     def feature(row, action=False):
         required = {"name", "description", "cost"} if action else {"name", "description"}
         optional = {"rules", "trigger", "requirements", "frequency"} if action else {"rules"}
-        return (shape(row, required, optional) and text(row["name"]) and detail(row["description"]) and
+        return (shape(row, required, optional) and text(row["name"]) and
+                text(row["description"], True, links=True) and len(row["description"]) <= 500 and
                 (not action or ((integer(row["cost"], 0, 3) or row["cost"] == "reaction") and row["description"].strip())) and
                 all(k not in row or detail(row[k]) for k in ("trigger", "requirements")) and
                 ("frequency" not in row or frequency(row["frequency"])) and optional_list(row, "rules", 32, rule))
@@ -453,7 +471,7 @@ def valid_wizard(request):
     d = request["draft"]
     common = {"kind", "system", "name", "description"}
     if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
-            not text(d.get("description"), True)):
+            not text(d.get("description"), True, links=True)):
         return False
     try:
         if len(json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode()) > 30000:

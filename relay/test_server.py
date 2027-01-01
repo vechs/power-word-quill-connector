@@ -555,6 +555,18 @@ class Session(RelayFixture):
                     packet = await gm.receive_json(timeout=2)
                 self.assertTrue(packet["close"])
 
+    def test_wizard_references_only_in_descriptions(self):
+        example = mechanics_fixture()
+        def accepts(**fields):
+            return valid_wizard({"op": "wizard", "draft": {**example, **fields}})
+        text = "Uses [[Fireball|Spell]] or [[Dragon’s Breath]]."
+        self.assertTrue(accepts(description=text, actions=[dict(example["actions"][0], description=text)]))
+        self.assertFalse(accepts(name=text))
+        self.assertFalse(accepts(actions=[dict(example["actions"][0], trigger=text)]))
+        for bad in ["[[d20]]", "[[2d6]]", "[[/r 1d6]]", "[[Fireball|]]", "[[Fireball|A|B]]", "[[Fireball]]{x}",
+                    "[[[Fireball]]]", "[[ Fireball ]]", "[[Fireball", "[[x]] @UUID[Item.x]", "[[x]]]]", "[[a@x]]"]:
+            self.assertFalse(accepts(description=bad), bad)
+
     def test_wizard_v14_shared_mechanics_fixture(self):
         example = mechanics_fixture()
 
