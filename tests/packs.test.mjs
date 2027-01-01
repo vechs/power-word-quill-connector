@@ -684,3 +684,48 @@ test("PF2e GM families use a narrow index with exact list revision and no offlin
     assert.ok(calls.every(([, fields]) => Array.isArray(fields)));
   }
 });
+
+import { Catalogue } from "../module/catalogue.mjs";
+test("catalogue only indexes approved sources and loads one current template", async () => {
+  const {game,add,calls}=setup(gm);
+  const listeners=new Map();
+  globalThis.Hooks={on:(name,fn)=>listeners.set(name,fn),off:name=>listeners.delete(name)};
+  game.system={id:"pf2e"};
+  const {pack,addDoc}=add("Actor","guide.tests");
+  const details={level:{value:2},publication:{title:"Book",remaster:true},privateNotes:"secret"};
+  const system={details,traits:{value:["river"]},attributes:{hp:{max:20},ac:{value:10},speed:{value:30}},perception:{mod:3},
+    saves:{fortitude:{value:1},reflex:{value:2},will:{value:3}}};
+  const doc={type:"npc",system,name:"Sample",items:[],flags:{secret:"secret"}};
+  addDoc("a","Sample",doc,{id:"a",...doc,toObject:()=>doc});
+  addDoc("legacy","Legacy",{type:"npc",system:{}});
+  add("Actor","private.other").addDoc("secret","Private",{type:"npc",system});
+  const c=new Catalogue({},async sources=>({selected:sources.filter(s=>s.id==="guide.tests")}));
+  try {
+    const scope="1".repeat(64), {lease}=await c.query({op:"open",scope});
+    const q={lease,scope,op:"search",kind:"monster",page:0,q:"",remaster:true};
+    await assert.rejects(c.query({...q,scope:"2".repeat(64)}));
+    const {templates}=await c.query(q);
+    assert.equal(templates.length,1);
+    assert.equal(templates[0].publication,"Book");
+    assert.equal((await c.query({...q,remaster:false})).templates.length,2);
+    assert.equal(calls.length,1);
+    const read={...q,op:"read",...templates[0]};
+    assert.equal((await c.query({...read,op:"verify"})).current,true);
+    assert.equal(calls.length,1);
+    const result=await c.query(read);
+    assert.equal(result.source.hp,20);
+    assert.doesNotMatch(JSON.stringify(result),/secret|privateNotes|flags/);
+    assert.equal(calls.length,2);
+    listeners.get("updateActor")({pack:pack.collection});
+    await assert.rejects(c.query(read));
+    assert.equal(calls.length,3);
+    const terms=await c.query({...q,component:"traits",remaster:false});
+    assert.deepEqual(terms.templates.map(t=>t.title),["river"]);
+    assert.equal(calls.filter(([,arg])=>typeof arg==="string").length,1);
+    pack.visible=false;
+    await assert.rejects(c.query(q));
+    pack.visible=true;
+    await assert.rejects(c.query(q));
+  } finally { c.close(); }
+  assert.equal(listeners.size,0);
+});

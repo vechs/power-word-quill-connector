@@ -478,3 +478,17 @@ A new wizard creation can carry reviewed publication and licence notices. Check 
 For policy catalogues both peers must advertise `wizard_notices`. The relay and module check every referenced SHA-256 against the exact UTF-8 declaration and reject missing or surplus declarations. A single reviewed creation can carry up to 192 KiB including the required credits, with at most 128 KiB per declaration. Ordinary proposals retain their 32 KiB limit. Duplicate notices appear once. These checks preserve operator decisions and cannot establish ownership or permission.
 
 Pack portraits and tokens are referenced inside Foundry only. Scene previews skip non-world backgrounds, foregrounds, tiles and token textures. Operators and GMs remain responsible for checking the rights to artwork copied into world folders.
+
+### Temporary Campaign Wizard catalogue
+
+A paired PF2e GM can choose **Connect Foundry** in PWQ and compare the
+eight-character code before approving sources in Foundry. All boxes start
+clear. Choose only packs and world directories you have permission to share.
+Public descriptions require a separate checkbox. Search lists are held in the
+active GM tab for five minutes. Only one selected document is read at a time.
+The connector drops approval on disconnect and access changes. A new approval
+replaces the previous one. Saved campaign creations remain after expiry.
+
+Proxy WebSocket upgrades for `/v2/browser-catalogue` with the existing exact
+PWQ origin allowlist and per-world wizard signing key. This channel does not
+use player credentials, offline snapshots or publication permission.
