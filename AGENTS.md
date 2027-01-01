@@ -6,6 +6,8 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 
 ## Browser module
 
+- Keep journal coverage local and on demand. Recheck parent and page access before classifying an omission. Only the active full GM may see aggregated reasons for skipping otherwise readable pages. Never include counts of denied documents, titles, flags or media paths in diagnostics.
+
 - Export setup checks only on request for the current connected identity. Never copy a key, verifier, ticket, name, user ID or document into the check. Keep registration and permission decisions independent of diagnostic checks.
 
 - Keep the module ID and storage namespace `power-word-quill-connector`. In `module/main.mjs`, scope hidden client settings to browser profile, world, user and role. Confirm a successful write before removing the legacy local storage entry. Never render stored secrets in a form or send them to a changed URL. Leave an existing key intact when the field is blank.

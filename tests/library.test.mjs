@@ -1017,3 +1017,30 @@ test("ambiguous or stale root folder receipts never publish a handout", async ()
     assert.equal(writes.length, 0);
   }
 });
+
+test("only the active GM sees aggregate reasons for omitted readable pages", async () => {
+  const { game, journal, page, hidden, run } = fixture(gm);
+  page.sort = 3;
+  hidden.visible = false;
+  Object.defineProperty(hidden, "flags", { get() { assert.fail("denied page inspected"); } });
+  const copy = (id, properties) => documentOf(journal.uuid + ".JournalEntryPage." + id,
+    "Private " + id, 2, { parent:journal, ...properties });
+  const map = copy("map", {type:"image", src:" ", sort:1});
+  journal.pages.push(map, copy("sheet", {type:"text", flags:{[MEJ]: {type:"person"}}}),
+    copy("addon", {type:"other"}));
+  assert.deepEqual(journalCoverage(), {journals:1, text:2, media:0, enhanced:0,
+    omitted:{missingMedia:1, enhanced:1, unsupported:1}});
+  map.src = "/private/example.webp";
+  assert.equal(journalCoverage().omitted.missingMedia, 0);
+  const rows = async () => (await run({op:"list"})).docs.filter(d=>d.kind==="journal").map(d=>d.uuid);
+  assert.deepEqual((await rows()).slice(-2), [map.uuid, page.uuid]);
+  map.sort = 4;
+  assert.deepEqual((await rows()).slice(-2), [page.uuid, map.uuid]);
+  map.visible = false;
+  assert.equal((await run({op:"read", uuid:map.uuid})).code, "denied");
+  assert.equal(journalCoverage().media, 0);
+  game.users.activeGM = null;
+  assert.equal(journalCoverage(), undefined);
+  game.user = game.users[0];
+  assert.deepEqual(journalCoverage(), {journals:1, text:1, media:0, enhanced:0});
+});

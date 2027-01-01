@@ -293,15 +293,24 @@ Hooks.once("init", () => {
         this.element.querySelector("[data-pwq-check]")?.addEventListener("click", copySetupCheck);
         const details = this.element.querySelector("[data-pwq-journals]");
         details?.addEventListener("toggle", () => {
-          if (!details.open) return;
           const out = details.querySelector('[role="status"]');
+          if (!details.open) {
+            out.textContent = "";
+            return;
+          }
           out.textContent = "Journal check unavailable. Connect as a player or active GM.";
           try {
             const counts = journalCoverage();
-            if (counts) out.textContent = [
-              counts.journals + " journals", counts.text + " text pages",
-              counts.media + " media references", counts.enhanced + " enhanced descriptions"
-            ].join(" · ");
+            if (!counts) return;
+            const lines = [counts.journals + " journals", counts.text + " text pages",
+              counts.media + " media references", counts.enhanced + " enhanced descriptions"];
+            const skipped = counts.omitted;
+            if (skipped?.missingMedia) lines.push(skipped.missingMedia + " media pages need a source");
+            if (skipped?.enhanced) lines.push(skipped.enhanced + " enhanced descriptions unavailable or excluded");
+            if (skipped?.unsupported) lines.push(skipped.unsupported + " unsupported page types");
+            if (!ready || socket?.readyState !== WebSocket.OPEN) lines.push("Relay disconnected");
+            else if (!library?.valid()) lines.push("Desktop library inactive");
+            out.textContent = lines.join(" · ");
           } catch { /* No raw exceptions or document details in the dialog. */ }
         });
       });

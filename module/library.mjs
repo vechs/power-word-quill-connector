@@ -369,11 +369,14 @@ function journalView(gm, live = true) {
 
 // Apply the same parent, page and sheet gates to the directory, links,
 // map pins and local coverage. Never inspect the body of a denied page.
+function readablePage(entry, page, gm) {
+  return page && page.parent === entry && page.documentName === "JournalEntryPage" &&
+    page.uuid === entry.uuid + ".JournalEntryPage." + page.id &&
+    readableName(page, gm, "journal");
+}
+
 function worldPage(entry, page, gm, view) {
-  if (!page || page.parent !== entry || page.documentName !== "JournalEntryPage" ||
-      page.uuid !== entry.uuid + ".JournalEntryPage." + page.id ||
-      !readableName(page, gm, "journal")) return;
-  return view(page);
+  if (readablePage(entry, page, gm)) return view(page);
 }
 
 // Run only on explicit disclosure in the configuration dialog. No names,
@@ -383,12 +386,23 @@ export function journalCoverage() {
   if (!gm && game.user.isGM) return;
   const view = journalView(gm);
   const counts = { journals: 0, text: 0, media: 0, enhanced: 0 };
+  if (gm) counts.omitted = { missingMedia: 0, enhanced: 0, unsupported: 0 };
   for (const entry of game.journal) {
     if (!readableName(entry, gm, "journal")) continue;
     let visible = false;
     for (const page of entry.pages) {
-      const subtype = worldPage(entry, page, gm, view);
-      if (!subtype) continue;
+      if (!readablePage(entry, page, gm)) continue;
+      const subtype = view(page);
+      if (!subtype) {
+        // Explain only pages that passed both live permission checks. Never
+        // report skipped sibling counts to players or disclose a media location.
+        if (gm) {
+          if (enhanced(page) || !nativeBook(entry)) counts.omitted.enhanced++;
+          else if (MEDIA.has(page.type)) counts.omitted.missingMedia++;
+          else counts.omitted.unsupported++;
+        }
+        continue;
+      }
       visible = true;
       if (subtype !== "native") counts.enhanced++;
       else if (MEDIA.has(page.type)) counts.media++;
