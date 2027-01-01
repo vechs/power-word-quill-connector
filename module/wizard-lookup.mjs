@@ -1,17 +1,11 @@
 // One export, one GM, one world. Only Foundry supplies UUIDs and documents.
 // This lookup is never exposed over the player library or relay.
 import { fullGM, identified } from "./library.mjs";
+import { WIKI } from "./wiki-syntax.mjs";
+export { validWiki } from "./wiki-syntax.mjs";
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
-const WIKI = /\[\[((?![dD][0-9])\p{L}[\p{L}\p{M}\p{N} '‘’&.,:()–—-]{0,79})(?:\|([a-zA-Z][a-zA-Z0-9-]{0,31}))?\]\]/gu;
-
-// Keep inline rolls and malformed/nested links out of the wire format. The
-// caller still applies the normal plain-text restrictions to the entire field.
-export function validWiki(text) {
-  if (typeof text !== "string" || /\[\[\[|\]\][\]{]/.test(text)) return false;
-  return !/\[\[|\]\]/.test(text.replace(WIKI, (token, name) => name.endsWith(" ") ? token : ""));
-}
 
 const key = name => name.trim().normalize("NFC").toLowerCase().replace(/\s+/gu, " ");
 const slug = name => key(name).replace(/['‘’]/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
