@@ -1,3 +1,5 @@
+import { wizardLookup, validWiki } from "./wizard-lookup.mjs";
+import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
 import { createEncounter, privateDocument } from "./encounter.mjs";
 import { placementOptions } from "./staging.mjs";
@@ -9,9 +11,9 @@ const integer = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
 const common = ["system", "kind", "name", "description"];
 const modifiers = ["fortitude", "reflex", "will", "perception"];
 
-function plain(text, description = false) {
-  if (typeof text !== "string" ||
-      /[<>]|@[\p{L}\p{N}_.:-]+\s*\[|\[\[|\]\]|\{\{|[a-fA-F0-9]{64}/u.test(text) ||
+function plain(text, description = false, links = false) {
+  if (typeof text !== "string" || (links ? !validWiki(text) : /\[\[|\]\]/.test(text)) ||
+      /[<>]|@[\p{L}\p{N}_.:-]+\s*\[|\{\{|[a-fA-F0-9]{64}/u.test(text) ||
       /[\p{Cc}\p{Cf}\p{Cs}]/u.test(description ? text.replaceAll("\n", "") : text)) return false;
   const size = Array.from(text).length;
   return description ? size <= 3000 : size > 0 && size <= 80 && text.trim() === text;
@@ -74,7 +76,7 @@ function abilityFields(cost) {
 function validFeature(f, action = false) {
   const required = action ? ["name", "cost", "description"] : ["name", "description"];
   return exact(f, required, action ? ["rules", "trigger", "requirements", "frequency"] : ["rules"]) &&
-    plain(f.name) && detail(f.description) && (!action || (validCost(f.cost) && f.description.trim())) &&
+    plain(f.name) && plain(f.description, true, true) && Array.from(f.description).length <= 500 && (!action || (validCost(f.cost) && f.description.trim())) &&
     optional(f, "trigger", detail) && optional(f, "requirements", detail) &&
     optional(f, "frequency", freq => exact(freq, ["max", "per"]) && integer(freq.max, 1, 100) &&
       typeof freq.per === "string" && Object.hasOwn(frequencies, freq.per)) &&
@@ -121,7 +123,7 @@ function validCasting(row) {
 }
 
 function valid(d) {
-  if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true) ||
+  if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true, true) ||
       new TextEncoder().encode(JSON.stringify(d)).length > 30000) return false;
   if (d.kind === "item") {
     return exact(d, [...common, "level", "price_gp", "rarity", "bulk"], ["item_type", "traits", "rules"]) &&
@@ -239,20 +241,22 @@ function resolveLabels(d) {
     }
     return { attack, values };
   });
-  // Names are never resolved to spells, macros or UUIDs. The v14 ritual
-  // collection is synthetic and has no writable spellcastingEntry.
+  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom,
+    attributes, speed, senses, lines, attacks };
+}
+
+function spellLabels(d, {custom, lines}, sources) {
   for (const row of d.spellcasting ?? []) {
     const text = [row.name, row.mode, row.tradition, "DC " + row.dc, "Attack " + row.attack,
       row.slots && "Slots by rank 0+ " + row.slots.join("/")].filter(Boolean).join(" · ");
     if (row.mode === "ritual") custom.push("Ritual plan · " + text);
     else lines.push("Spellcasting entry · " + text);
     for (const spell of row.spells ?? []) {
-      custom.push(row.name + " · Rank " + spell.rank + " · " + spell.name +
+      const target = sources.matched.has(spell) ? lines : custom;
+      target.push(row.name + " · Rank " + spell.rank + " · " + spell.name +
         (spell.uses ? " · Uses " + spell.uses : ""));
     }
   }
-  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom,
-    attributes, speed, senses, lines, attacks };
 }
 
 // PF2e derives maximum HP, level and modifiers from the base NPC. As in
@@ -283,7 +287,7 @@ function actionNotes(f) {
   return [f.trigger && "Trigger · " + f.trigger, f.requirements && "Requirements · " + f.requirements].filter(Boolean);
 }
 
-function summary(d, labels) {
+function summary(d, labels, sources = noItems) {
   const labelLines = [];
   if (labels.traits.length) labelLines.push("Traits · " + labels.traits.join(", "));
   if (labels.languages.length) labelLines.push("Languages · " + labels.languages.join(", "));
@@ -305,7 +309,7 @@ function summary(d, labels) {
       (values.length ? " · " + values.join(", ") : "")),
     ...Object.entries({ actions:"Action", items:"Equipment", passives:"Passive", effects:"Unlimited effect" })
       .flatMap(([field, label]) => (d[field] ?? []).flatMap(f => [
-        label + " · " + f.name + (field === "actions" ? " · " + costLabel(f.cost) : "") + "\n" + f.description,
+        (field === "effects" && sources.matched.has(f) ? "Effect" : label) + " · " + f.name + (field === "actions" ? " · " + costLabel(f.cost) : "") + "\n" + f.description,
         ...actionNotes(f),
         ...(f.frequency ? ["Frequency · " + f.frequency.max + " per " + f.frequency.per] : []),
         ...ruleSummary(f)
@@ -332,7 +336,7 @@ function ruleFields(feature) {
   }) };
 }
 
-function npcItems(d, html, labels) {
+function npcItems(d, html, labels, sources) {
   const items = labels.attacks.map(({attack, values}) => {
     const damageRolls = {}, notes = [];
     let i = 0;
@@ -353,7 +357,7 @@ function npcItems(d, html, labels) {
     }
     if (values.length) system.traits = { value:values };
     if (notes.length) system.description = { value:notes.join("") };
-    return { name:attack.name, type:"melee", system };
+    return embedded({ name:attack.name, type:"melee", system }, attack, sources);
   });
   for (const field of ["actions", "items", "passives", "effects"]) {
     for (const feature of d[field] ?? []) {
@@ -374,23 +378,27 @@ function npcItems(d, html, labels) {
         type = "action";
         Object.assign(system, abilityFields(field === "actions" ? feature.cost : undefined));
       }
-      items.push({ name:feature.name, type, system });
+      items.push(embedded({ name:feature.name, type, system }, feature, sources));
     }
   }
   for (const row of d.spellcasting ?? []) {
-    if (row.mode === "ritual") continue;
+    if (row.mode === "ritual") {
+      items.push(...attachSpells(row, null, sources));
+      continue;
+    }
     const slots = {};
     for (const [rank, max] of (row.slots ?? []).entries()) {
       slots["slot" + rank] = { value:max, max, prepared:[] };
     }
-    items.push({ type:"spellcastingEntry", name:row.name, system:{
+    const entry = { type:"spellcastingEntry", name:row.name, system:{
       prepared:{ value:row.mode }, tradition:{ value:row.tradition }, spelldc:{ dc:row.dc, value:row.attack }, slots
-    } });
+    } };
+    items.push(entry, ...attachSpells(row, entry, sources));
   }
   return items;
 }
 
-function documentFor(d, escape, labels) {
+function documentFor(d, escape, labels, sources = noItems) {
   const ownership = { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE };
   const name = d.name;
   const html = text => "<p>" + escape(text).replaceAll("\n", "<br>") + "</p>";
@@ -413,7 +421,7 @@ function documentFor(d, escape, labels) {
         adjustment: d.adjustment === "normal" ? null : d.adjustment ?? null },
       traits: { value: labels.traits }, skills: labels.skills, perception: { mod: d.perception, senses:labels.senses },
       saves: { fortitude: { value: d.fortitude }, reflex: { value: d.reflex }, will: { value: d.will } }
-    }, items: npcItems(d, html, labels) }
+    }, items: npcItems(d, html, labels, sources) }
   };
   // A roster contains names, not authoritative actor IDs. Do not resolve them
   // by name, spawn tokens, alter initiative or activate a combat.
@@ -531,9 +539,30 @@ export async function createWizard(request, active, signal, review, escape) {
   const d = structuredClone(request.draft);
   // Build the inert preview and exact source before yielding to the reviewer.
   const labels = resolveLabels(d);
-  const proposal = documentFor(d, escape, labels);
+  let lookup, sources = noItems;
+  const needsLinks = JSON.stringify(d).includes("[[");
+  const hasParts = d.kind === "monster" && (labels.attacks.length || d.actions || d.passives ||
+    d.effects || d.items || d.spellcasting?.some(row => row.spells?.length));
+  const hasLibrary = game.packs?.size || Array.from(game.items?.values() ?? []).some(item => item.type);
+  if (needsLinks || (hasParts && hasLibrary)) {
+    try {
+      lookup = await wizardLookup(current);
+      if (hasParts) sources = await resolveItems(d, labels.attacks, lookup);
+    } catch {
+      return result("conflict");
+    }
+    if (!lookup.current()) return result("conflict");
+  }
+  const live = () => current() && (!lookup || lookup.current());
+  const format = text => escape(lookup && text.includes("[[") ? lookup.link(text) : text);
+  spellLabels(d, labels, sources);
+  const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
-  const preview = { name: d.name, text: [...summary(d, labels), "", d.description].join("\n") };
+  const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
+  if (lookup) {
+    const notes = [...lookup.notes(), ...sources.lines];
+    if (notes.length) preview.text = ["Foundry references", ...notes, "", preview.text].join("\n");
+  }
   const encounter = d.kind === "encounter";
   if (encounter) preview.text = "Create a private journal and matching blank 40 × 40 square scene, " +
     "hidden from navigation. Link a new inactive, unstarted Combat named PWQ Encounter to that scene. " +
@@ -541,14 +570,14 @@ export async function createWizard(request, active, signal, review, escape) {
   const audience = encounter ? "Game masters only for scene and journal. The combat tracker may show PWQ Encounter." : "Game masters only";
   const selection = await review(preview, null, audience, signal, proposal.label, localOptions(d, escape));
   if (!selection) return result("rejected");
-  if (!current()) return result("conflict");
+  if (!live()) return result("conflict");
   if (selection !== true) {
-    if (!customise(d, proposal, preview, selection, escape)) return result("failed");
+    if (!customise(d, proposal, preview, selection, format)) return result("failed");
     if (!referencesCurrent(d, selection)) return result("conflict");
     if (!await review(preview, null, audience, signal, proposal.label)) return result("rejected");
-    if (!current() || !referencesCurrent(d, selection)) return result("conflict");
+    if (!live() || !referencesCurrent(d, selection)) return result("conflict");
   }
-  const allowed = () => current() && referencesCurrent(d, selection);
+  const allowed = () => live() && referencesCurrent(d, selection);
   if (encounter) return result(await createEncounter(d, data, selection, allowed,
     () => referencesCurrent(d, selection), escape));
   const folder = await exportFolder(type, allowed);
@@ -556,14 +585,15 @@ export async function createWizard(request, active, signal, review, escape) {
   data.folder = folder.id;
   const directory = type === "Actor" ? game.actors : game.items;
   let created;
+  const expected = spellReceipt(data.items ?? []);
   try {
-    created = await foundry.documents[type].implementation.create(data);
+    created = await foundry.documents[type].implementation.create(data, expected.length ? { keepEmbeddedIds:true } : {});
   } finally {
     refreshExports(directory);
   }
   if (!created) return result("failed");
-  if (!current() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
+  if (!live() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");
   }
-  return result("created");
+  return result(spellsIntact(created, expected) ? "created" : "partial");
 }
