@@ -466,6 +466,11 @@ class Session(RelayFixture):
         attack, action, entry = example["attacks"][0], example["actions"][0], example["spellcasting"][0]
         primary = dict(strike="Fin", damage="50d12+100", damage_type="untyped", attack=4,
                        damage_condition="When in the water", damage_category="splash")
+        self.assertTrue(valid(**primary, range_increment=60, attacks=[dict(attack, range_max=10000)]))
+        for invalid in [dict(range_increment=0), dict(range_increment=1.5), dict(range_max=10001),
+                        dict(range_max=True), dict(range_max=None), dict(range_max=30, range_increment=5)]:
+            self.assertFalse(valid(**primary, **invalid))
+            self.assertFalse(valid(attacks=[dict(attack, **invalid)]))
         self.assertTrue(valid(attacks=[attack]*10))
         self.assertTrue(valid(**primary, attacks=[attack]*9))
         self.assertFalse(valid(**primary, attacks=[attack]*10))

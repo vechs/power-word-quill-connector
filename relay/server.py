@@ -422,11 +422,14 @@ def valid_wizard(request):
     def extra(row):
         return shape(row, {"damage", "damage_type"}, {"category", "condition"}) and damage(row)
 
-    strike_options = {"attack_traits", "extra_damage", "damage_category", "damage_condition"}
+    strike_options = {"attack_traits", "extra_damage", "damage_category", "damage_condition",
+                      "range_increment", "range_max"}
 
     def strike(row):
         return (shape(row, {"name", "attack", "damage", "damage_type"}, strike_options) and
                 text(row["name"]) and integer(row["attack"], -10, 60) and damage(row, "damage_") and
+                not ("range_increment" in row and "range_max" in row) and
+                all(k not in row or integer(row[k], 1, 10000) for k in ("range_increment", "range_max")) and
                 optional_list(row, "attack_traits", 256, lambda t: slug(t) and ":" not in t) and
                 optional_list(row, "extra_damage", 256, extra))
 

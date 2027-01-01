@@ -77,3 +77,5 @@ Keep the opt-in test module under tests/acceptance outside every installer. Exer
 Keep the loopback relay soak and its release gate aligned. Report aggregate timings and process memory only, never payloads or authentication material.
 
 Scope compendium revision reuse to one page per reader and exact version input. Revalidate grants on every request and discard cached data with the session. Check delta costs in `node tests/bench-packs.mjs`.
+
+Refresh the attached document collections after a reviewed write, including partial encounter creation. Never change the viewed Scene, activate Combat or retry a write to refresh a directory. For each PF2e NPC strike carry at most one integer range_increment or range_max (1–10,000 feet) and project it as system.range on the v14 melee item. Never infer range from the weapon name.

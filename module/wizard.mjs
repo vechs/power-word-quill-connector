@@ -86,12 +86,14 @@ const category = value => ["persistent", "precision", "splash"].includes(value);
 const validDamage = row => typeof row.damage === "string" && damageTypes.includes(row.damage_type) &&
   /^(?:[1-9][0-9]{0,2}|(?:[1-9]|[1-4][0-9]|50)d(?:4|6|8|10|12)(?:[+-](?:0|[1-9][0-9]?|100))?)$/.test(row.damage);
 const primary = ["strike", "attack", "damage", "damage_type"];
-const strikeOptions = ["attack_traits", "damage_category", "damage_condition", "extra_damage"];
+const strikeOptions = ["attack_traits", "damage_category", "damage_condition", "extra_damage", "range_increment", "range_max"];
 
 function validStrike(s) {
   return exact(s, ["name", "attack", "damage", "damage_type"], strikeOptions) && plain(s.name) &&
     integer(s.attack, -10, 60) && validDamage(s) && optional(s, "damage_category", category) &&
     optional(s, "damage_condition", condition) &&
+    !(Object.hasOwn(s, "range_increment") && Object.hasOwn(s, "range_max")) &&
+    optional(s, "range_increment", n => integer(n, 1, 10000)) && optional(s, "range_max", n => integer(n, 1, 10000)) &&
     optionalList(s, "attack_traits", 256, trait => slug(trait) && !trait.includes(":")) &&
     optionalList(s, "extra_damage", 256, row => exact(row, ["damage", "damage_type"], ["category", "condition"]) &&
       validDamage(row) && optional(row, "category", category) && optional(row, "condition", condition));
@@ -298,6 +300,8 @@ function summary(d, labels) {
     ...labels.lines, ...labelLines,
     ...labels.attacks.map(({attack, values}) =>
       attack.name + " · Attack " + attack.attack + " · " + components(attack).map(damageLabel).join(" + ") +
+      (attack.range_increment ? " · Range increment " + attack.range_increment + " ft" :
+        attack.range_max ? " · Maximum range " + attack.range_max + " ft" : "") +
       (values.length ? " · " + values.join(", ") : "")),
     ...Object.entries({ actions:"Action", items:"Equipment", passives:"Passive", effects:"Unlimited effect" })
       .flatMap(([field, label]) => (d[field] ?? []).flatMap(f => [
@@ -343,6 +347,10 @@ function npcItems(d, html, labels) {
       }
     }
     const system = { bonus:{ value:attack.attack }, damageRolls };
+    // PF2e v14 stores ranged NPC strikes as melee documents with a range.
+    if (attack.range_increment || attack.range_max) {
+      system.range = { increment:attack.range_increment ?? null, max:attack.range_max ?? null };
+    }
     if (values.length) system.traits = { value:values };
     if (notes.length) system.description = { value:notes.join("") };
     return { name:attack.name, type:"melee", system };

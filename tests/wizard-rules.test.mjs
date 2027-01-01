@@ -159,3 +159,22 @@ test("GM creation refreshes only the relevant item or actor directory", async ()
     assert.deepEqual(rendered, [[draft === item ? "items" : "actors",false]]);
   }
 });
+
+test("range increments and fixed ranges survive review for primary and additional strikes", async () => {
+  const f = setup();
+  const strike = {name:"Spray",attack:6,damage:"1d6",damage_type:"acid"};
+  for (const bad of [{range_max:0}, {range_increment:1.5}, {range_max:10001},
+    {range_increment:60,range_max:180}, {range_max:null}, {range_increment:"60"}]) {
+    assert.equal((await f.send({...monster,...bad})).status,"failed");
+    assert.equal((await f.send({...monster,attacks:[{...strike,...bad}]})).status,"failed");
+  }
+  assert.equal(f.controls.length, 0);
+  const result = f.send({...monster,strike:"Shortbow",range_increment:60,
+    attacks:[{...strike,range_max:30},{...strike,name:"Bite"}]});
+  assert.match(f.controls[0].options.content,/Shortbow .*Range increment 60 ft/);
+  assert.match(f.controls[0].options.content,/Spray .*Maximum range 30 ft/);
+  f.controls[0].choose("publish");
+  assert.equal((await result).status, "created");
+  assert.deepEqual(f.writes[0].data.items.map(i => i.system.range),
+    [{increment:60,max:null},{increment:null,max:30},undefined]);
+});
