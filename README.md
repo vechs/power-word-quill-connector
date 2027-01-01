@@ -475,4 +475,6 @@ Batch timings include all players and every tenth batch also reads the private d
 
 A new wizard creation can carry reviewed publication and licence notices. Check the attribution in the approval prompt. Source credits are saved in connector flags and rendered in NPC GM notes, item descriptions or the encounter journal. Reusing an existing item leaves it unchanged. If either endpoint rejects the payload, upgrade both before trying again. Never remove notices to fit the size limit.
 
+For policy catalogues both peers must advertise `wizard_notices`. The relay and module check every referenced SHA-256 against the exact UTF-8 declaration and reject missing or surplus declarations. A single reviewed creation can carry up to 192 KiB including the required credits, with at most 128 KiB per declaration. Ordinary proposals retain their 32 KiB limit. Duplicate notices appear once. These checks preserve operator decisions and cannot establish ownership or permission.
+
 Pack portraits and tokens are referenced inside Foundry only. Scene previews skip non-world backgrounds, foregrounds, tiles and token textures. Operators and GMs remain responsible for checking the rights to artwork copied into world folders.

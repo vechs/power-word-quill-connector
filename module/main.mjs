@@ -475,7 +475,7 @@ async function connect(version) {
             typeof connector === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(connector)) {
             const art = data.wizardGrant === true && data.wizardArtwork === 1;
             if (data.wizardGrant === true) wizardReview = new WizardReview(ws, art);
-            ws.send(JSON.stringify({ wizard:1, connector, ...(art ? {wizardArtwork:1} : {}) }));
+            ws.send(JSON.stringify({ wizard:1, connector, ...(data.wizardNotices === 1 ? {wizardNotices:1} : {}), ...(art ? {wizardArtwork:1} : {}) }));
           }
           if (recorder && fullGM() && HEX.test(recorder)) {
             if (data.gmEvents === 1) ws.send(JSON.stringify({ recorder }));

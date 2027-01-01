@@ -85,4 +85,4 @@ Refresh the attached document collections after a reviewed write, including part
 
 Negotiate wizard artwork only for signed review. Bind the temporary HTTPS path to the relay-approved origin and verify bounded PNG data, dimensions and digest before local preview. Keep temporary URLs out of documents, logs and UI. Never upload before approval, change a reused document, copy licensed gallery images to PWQ, or retry after an uncertain write. Check optional package access again before creation and scope Tokenizer to the newly created Actor. Run `node --test tests/wizard-art.test.mjs tests/login.test.mjs`.
 
-Keep wizard attribution inert and intact in both the human-readable document and connector flags. Never send package artwork to the relay or Tokenizer. Test scene texture exclusions and all three export types.
+Require negotiated wizard_notices for the shared registry and test changed, missing and duplicate declarations. Keep wizard attribution inert and intact in both the human-readable document and connector flags. Never send package artwork to the relay or Tokenizer. Test scene texture exclusions and all three export types.

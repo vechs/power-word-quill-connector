@@ -437,7 +437,7 @@ class Session(RelayFixture):
 
     async def test_signed_wizard_artwork_requires_matching_origin_and_capability(self):
         gm = await self.roster()
-        await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1})
+        await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1,"wizardNotices":1})
         path = "/games/api/v1/wizard/artwork/" + "a" * 64
         command = {"op":"wizard", "draft":dict(mechanics_fixture(), artwork={"url":PORTAL + path, "sha256":"b"*64})}
         payload = json.dumps(command, separators=(",",":"))
@@ -449,6 +449,7 @@ class Session(RelayFixture):
             await client.send_json(self.signed(payload))
             ready = await client.receive_json(timeout=2)
             self.assertIn("wizard_artwork",ready["features"])
+            self.assertIn("wizard_notices",ready["features"])
             await client.send_str(payload)
             envelope = await gm.receive_json(timeout=2)
             self.assertEqual(envelope["artworkOrigin"],PORTAL)
@@ -583,6 +584,18 @@ class Session(RelayFixture):
         def valid(rows):
             return valid_wizard({"op":"wizard","draft":dict(mechanics_fixture(),attribution=rows)})
         self.assertTrue(valid([source]))
+        text = "Synthetic § " * 5000
+        key = sha256(text.encode()).hexdigest()
+        linked = dict(source, license="OGL", notice_id=key)
+        del linked["notice"]
+        draft = dict(mechanics_fixture(), attribution=[linked], game_notices={key:text})
+        def check(**changes):
+            return valid_wizard({"op":"wizard","draft":dict(draft,**changes)})
+        self.assertTrue(check())
+        self.assertFalse(valid([linked]))
+        self.assertFalse(check(game_notices={key:text+"!"}))
+        self.assertFalse(check(game_notices={key:text,sha256(b"x").hexdigest():"x"}))
+        self.assertFalse(check(attribution=[source, linked]))
         for rows in ([], [source,source], [dict(source,export=False)], [dict(source,license="unknown")],
                      [dict(source,notice="x"*21001)], [dict(source,script="forbidden")]):
             self.assertFalse(valid(rows))
