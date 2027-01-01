@@ -463,6 +463,11 @@ async function connect(version) {
           ui.notifications.warn("Update PW: Quill (Relay) to use the desktop library.");
         }
         if (gm) {
+          const connector = game.modules?.get(MODULE)?.version;
+          if (data.wizard === 1 && fullGM() && game.system?.id === "pf2e" &&
+            typeof connector === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(connector)) {
+            ws.send(JSON.stringify({ wizard:1, connector }));
+          }
           if (recorder && fullGM() && HEX.test(recorder)) {
             if (data.gmEvents === 1) ws.send(JSON.stringify({ recorder }));
             else ui.notifications.warn("Update PW: Quill (Relay) to record GM events.");

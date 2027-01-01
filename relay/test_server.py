@@ -14,7 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 from multidict import CIMultiDict
 
-from server import AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response, valid_wizard
+from server import RELAY_VERSION, AuthLimits, Config, World, application, valid_document, valid_event, valid_request, valid_response, valid_wizard
 
 ORIGIN = "https://table.example.org"
 PORTAL = "https://quill.example.org"
@@ -409,6 +409,22 @@ class Session(RelayFixture):
         self.assertFalse(valid_response(pack, dict(request, snapshot=True), "game", "gm", True, True))
         self.assertFalse(valid_response(pack, request, "game", "a", False, True))
 
+    async def test_wizard_version_negotiation(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1,"connector":"1.2.3"})
+        await gm.send_json({"library":2,"enable":sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()})
+        for origin in (PORTAL, ORIGIN):
+            res = await self.client.get("/compatibility.json", headers={"Origin":origin})
+            self.assertEqual(res.headers.get("Access-Control-Allow-Origin"), PORTAL if origin == PORTAL else None)
+            self.assertEqual(res.headers["Cache-Control"], "no-store")
+            # No per-world detail from multi-world status.
+            self.assertEqual(await res.json(), {"relay":RELAY_VERSION, "connector":None, "features":[]})
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json({"world":"game","token":THREE})
+            self.assertEqual(await client.receive_json(timeout=2), {
+                "op":"ready", "connector":"1.2.3", "relay":RELAY_VERSION,
+                "features":["export_folders","encounter_set","strike_range"]})
+
     async def test_browser_wizard_gm_only_single_review_no_directory(self):
         route = "/v2/browser-wizard"
         with self.assertRaises(aiohttp.WSServerHandshakeError) as denied:
@@ -434,7 +450,8 @@ class Session(RelayFixture):
         for command in [{"op": "list"}, request, {"op": "wizard", "draft": mechanics_fixture()}, encounter]:
             async with self.client.ws_connect(route, origin=PORTAL) as client:
                 await client.send_json(auth)
-                self.assertEqual(await client.receive_json(timeout=2), {"op": "ready"})
+                self.assertEqual(await client.receive_json(timeout=2),
+                                 {"op": "ready", "relay": RELAY_VERSION, "connector": None, "features": []})
                 await self.library(THREE, 409)
                 await client.send_json(command)
                 packet = await gm.receive_json(timeout=2)

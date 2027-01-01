@@ -11,6 +11,7 @@ import hmac
 from ipaddress import ip_address
 import json
 from math import ceil
+import os
 from pathlib import Path
 import re
 import unicodedata
@@ -35,6 +36,9 @@ HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 PROTOCOL = 1
 PROTOCOL_HEADER = "X-Call-Notes-Protocol"
+CONNECTOR_VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
+BUILD = os.environ.get("PWQ_RELAY_VERSION", "dev")
+RELAY_VERSION = BUILD if (CONNECTOR_VERSION.fullmatch(BUILD) or re.fullmatch(r"git-[a-f0-9]{12,40}", BUILD)) else "dev"
 MARKERS = {
     "encounter_start": "Encounter started",
     "encounter_end": "Encounter ended",
@@ -47,10 +51,14 @@ KINDS = frozenset("chat roll attack damage spell check save initiative healing a
 class World:
     world: str
     gm_secret: str
+    wizard_secret: str | None = None
 
     def __post_init__(self):
         if not ID.fullmatch(self.world) or not HEX.fullmatch(self.gm_secret):
             raise ValueError("Set world ID and a 64-character lowercase hex GM key.")
+        if self.wizard_secret is not None and (type(self.wizard_secret) is not str or
+                                                not HEX.fullmatch(self.wizard_secret)):
+            raise ValueError("A wizard signing key must be a 64-character lowercase hex string.")
 
 
 @dataclass(frozen=True)
@@ -73,6 +81,12 @@ class Config:
             raise ValueError("Configure one or more distinct worlds.")
         if len({w.gm_secret for w in self.worlds}) != len(self.worlds):
             raise ValueError("Give each world a different GM key.")
+        keys = {w.gm_secret for w in self.worlds}
+        for world in self.worlds:
+            if world.wizard_secret:
+                if world.wizard_secret in keys:
+                    raise ValueError("Use independent GM and wizard signing keys for each world.")
+                keys.add(world.wizard_secret)
         if not isinstance(self.listen, str) or not self.listen.strip() or type(self.port) is not int or not 1 <= self.port <= 65535:
             raise ValueError("Invalid listener address or port.")
         for limit in (self.auth_attempts_per_minute, self.auth_global_per_minute):
@@ -112,7 +126,8 @@ class Config:
             raise ValueError("Omit both TLS settings for proxy termination.")
         # Accept existing single-world deployments.
         if "worlds" not in data and "world" in data and "gm_secret" in data:
-            data["worlds"] = [{"world": data.pop("world"), "gm_secret": data.pop("gm_secret")}]
+            data["worlds"] = [{"world": data.pop("world"), "gm_secret": data.pop("gm_secret"),
+                               "wizard_secret": data.pop("wizard_secret", None)}]
         if not isinstance(data.get("worlds"), list):
             raise ValueError("Expected a list of worlds.")
         if "snapshots" in data:
@@ -1137,7 +1152,8 @@ class Library:
             await self.forward({"op": "invalidate", "delta": True} if self.delta else {"op": "invalidate"})
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
-                    book_pages=False, directory=False, journal_preview=False, pf2e_kinds=False, choices=False):
+                    book_pages=False, directory=False, journal_preview=False, pf2e_kinds=False, choices=False,
+                    capabilities=None):
         self.wizard = wizard
         self.choices = choices
         requested = False
@@ -1152,7 +1168,7 @@ class Library:
                     expiry = asyncio.get_running_loop().call_later(60, lambda: asyncio.create_task(ws.close()))
                 self.timer = asyncio.get_running_loop().call_later(
                     15, lambda: asyncio.create_task(ws.close(code=1008)))
-                await asyncio.wait_for(ws.send_json({"op": "ready"}), 3)
+                await asyncio.wait_for(ws.send_json({"op": "ready", **(capabilities or {})}), 3)
             elif browser:
                 await asyncio.wait_for(ws.send_json({"ready": True, "protocol": 2, "directory": 1}), 3)
             async for frame in ws:
@@ -1265,6 +1281,9 @@ class WorldSession:
         self.snapshots = snapshots
         self.cfg = cfg
         self.gm = None
+        self.connector = None
+        self.wizard = None
+        self.spent = {}
         self.recorder = None
         self.detailed_rolls = set()
         self.styled_rolls = set()
@@ -1274,6 +1293,13 @@ class WorldSession:
         self.publishers = {}
         self.desktops = {}
         self.libraries = {}
+
+    def capabilities(self):
+        live = self.connector if self.gm and not self.gm.closed else None
+        features = ["export_folders", "encounter_set", "strike_range"] if live else []
+        if live and self.wizard:
+            features.append("wizard_grant")
+        return {"relay": RELAY_VERSION, "connector": live, "features": features}
 
     def revoke(self, module, invalid):
         bridge = self.libraries.pop(module, None)
@@ -1375,11 +1401,19 @@ class WorldSession:
                     for grant in self.snapshots.grants():
                         if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
                             self.snapshots.revoke(grant.world, grant.user)
-                await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1})
+                await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1,
+                                    "wizard": 1, "wizardGrant": bool(self.cfg.wizard_secret)})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
+                    if type(packet) is dict and set(packet) == {"wizard", "connector"}:
+                        if (self.connector is not None or type(packet["wizard"]) is not int or
+                                packet["wizard"] != 1 or type(packet["connector"]) is not str or
+                                not CONNECTOR_VERSION.fullmatch(packet["connector"])):
+                            raise ValueError()
+                        self.connector = packet["connector"]
+                        continue
                     if await self.control(ws, user, version, packet):
                         continue
                     if type(packet) is dict and set(packet) == {"recorder"}:
@@ -1409,7 +1443,7 @@ class WorldSession:
             invalid = []
             self.revoke(ws, invalid)
             if self.gm is ws:
-                self.gm = None
+                self.gm = self.connector = None
                 self.recorder = None
                 await self.replace_roster({})
             else:
@@ -1461,6 +1495,17 @@ class Relay:
         if request.query_string:
             raise web.HTTPBadRequest()
         return await handler(request)
+
+    async def compatibility(self, request):
+        # A public status check never lists worlds, credentials, users or tenant IDs.
+        # On shared relays world-specific details are reserved for the handshake.
+        headers = {"Cache-Control": "no-store", "Vary": "Origin"}
+        origins = request.headers.getall("Origin", [])
+        if len(origins) == 1 and origins[0] in self.cfg.pwq_origins:
+            headers["Access-Control-Allow-Origin"] = origins[0]
+        info = (next(iter(self.worlds.values())).capabilities() if len(self.worlds) == 1 else
+                {"relay": RELAY_VERSION, "connector": None, "features": []})
+        return web.json_response(info, headers=headers)
 
     async def prepare(self, request, response):
         # The browser must be able to distinguish protocol and rate errors
@@ -1764,7 +1809,9 @@ class Relay:
                     except web.HTTPException:
                         return False
 
-                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard, choices=choices)
+                capabilities = self.worlds[bridge.world].capabilities() if wizard else None
+                await bridge.serve(ws, current=current, layout=True, browser=True, wizard=wizard, choices=choices,
+                                   capabilities=capabilities)
                 return ws
             match = self.subscriber(auth["token"])
             if not match or match[0].cfg.world != auth["world"]:
@@ -1867,7 +1914,8 @@ def application(config):
     relay = Relay(config)
     app = web.Application(client_max_size=2048, middlewares=[relay.guard])
     app.on_response_prepare.append(relay.prepare)
-    app.add_routes([web.post("/v1/ticket", relay.ticket),
+    app.add_routes([web.get("/compatibility.json", relay.compatibility, allow_head=False),
+                    web.post("/v1/ticket", relay.ticket),
                     web.options("/v1/ticket", relay.ticket),
                     web.get("/v1/module", relay.module, allow_head=False),
                     web.get("/v1/events", relay.events, allow_head=False),

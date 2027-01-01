@@ -10,6 +10,7 @@ esac
 "$engine" build --platform "$platform" -t call-notes-relay:test \
     --label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-vechs/power-word-quill-connector}" \
     --label "org.opencontainers.image.revision=${GITHUB_SHA:-$(git rev-parse HEAD)}" \
+    --build-arg "PWQ_RELAY_VERSION=git-${GITHUB_SHA:-$(git rev-parse HEAD)}" \
     -f relay/Containerfile relay
 "$engine" run --rm --platform "$platform" --network none --read-only --tmpfs /tmp --cap-drop=ALL \
     --mount "type=bind,src=$PWD/relay/test_server.py,dst=/app/test_server.py,readonly" \

@@ -4,6 +4,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY server.py snapshots.py .
+ARG PWQ_RELAY_VERSION=dev
+ENV PWQ_RELAY_VERSION=${PWQ_RELAY_VERSION}
 USER 65532:65532
 EXPOSE 8080
 # Import the bundled module from the root-owned script directory. Ignore
