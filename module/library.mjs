@@ -1060,7 +1060,7 @@ function review(request, previous, recipients, signal, creation, options) {
         ${!previous && !reuse ? "<p>Destination · " + EXPORTS + " (create missing root folders)</p>" : ""}
       <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
-          ${request.previewURL?.startsWith("blob:") ? `<img src="${escape(request.previewURL)}" style="max-height:120px;max-width:100%;object-fit:contain" alt="Proposed artwork">` : ""}
+          ${creation && !reuse && request.previewURL?.startsWith("blob:") ? `<img src="${escape(request.previewURL)}" style="max-height:120px;max-width:100%;object-fit:contain" alt="Proposed artwork">` : ""}
           ${reviewPanel(reuse ? "Existing item" : "Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
         </div>
         ${options?.content ?? ""}`,

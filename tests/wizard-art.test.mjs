@@ -115,3 +115,101 @@ test("prefer Tokenizer 2, support legacy, preserve a plain portrait when neither
     assert.equal(modern,Number(["preferred","failure"].includes(mode)));
   }
 });
+
+test("only negotiated artwork reaches the GM and rejection leaves no file or link in the receipt",async()=>{
+  const {socket, images, writes} = setup();
+  const opened = Promise.withResolvers();
+  foundry.applications.api.DialogV2=class extends foundry.applications.api.DialogV2 {
+    async render() {opened.resolve(this);}
+  };
+  const frames=[];
+  socket.send = s=>frames.push(JSON.parse(s));
+  const result = new WizardReview(socket,true).handle({wizard:1,session:"test",artworkOrigin:origin,
+    request:{op:"wizard",draft:creature}});
+  const dialog = await Promise.race([opened.promise,result]);
+  assert.ok(dialog);
+  dialog.choose("reject");
+  await result;
+  assert.match(dialog.options.content,/src="blob:/);
+  assert.doesNotMatch(dialog.options.content + JSON.stringify(frames),/pwq\.example|bbbbbb/);
+  assert.equal(JSON.parse(frames[0].chunk).status,"rejected");
+  assert.deepEqual([images,writes],[[],[]]);
+});
+
+test("revoking review access while uploading prevents creating an Actor",async()=>{
+  const {game,picker,send,writes}=setup();
+  const upload=picker.upload;
+  picker.upload=async (...args)=>{
+    game.world={id:"changed"};
+    return upload(...args);
+  };
+  assert.equal((await send(creature)).status,"partial");
+  assert.deepEqual(writes,[]);
+});
+
+const {artwork:ignored,...unillustrated}=creature;
+const moduleId="pf2e-tokens-example", folder="modules/"+moduleId+"/";
+const portrait=folder+"avatar.webp", token=folder+"token.webp",subject=folder+"subject.webp";
+function mappedSetup() {
+  const f=setup(), {game}=f;
+  game.modules.set(moduleId,{active:true});
+  const pack={collection:"pf2e.bestiary", documentName:"Actor",indexed:true,visible:true,
+    index:new Map([["npc",{name:"Beacon",type:"npc"}]]),testUserPermission:()=>true,
+    getUuid:id=>"Compendium.pf2e.bestiary.Actor."+id};
+  game.packs=new Map([[pack.collection,pack]]);
+  game.compendiumArt=new Map([[pack.getUuid("npc"),{actor:portrait,token:{
+    texture:{src:token,scaleX:1.2,scaleY:1.2},randomImg:true,ring:{enabled:true,subject:{texture:subject,scale:1.25}}
+  }}]]);
+  return {...f,pack};
+}
+
+test("prefer registered unique NPC art and retain native tokens and ring scale",async()=>{
+  const {send,writes,previews,images,fetches,game}=mappedSetup();
+  game.modules.set("tokenizer-2",{active:true,api:{tokenize:()=>assert.fail("do not reframe official tokens")}});
+  assert.equal((await send(unillustrated)).status,"created");
+  assert.equal(writes[0].img,portrait);
+  assert.deepEqual(writes[0].prototypeToken,{texture:{src:token,scaleX:1.2,scaleY:1.2},
+    ring:{enabled:true,subject:{texture:subject,scale:1.25}}});
+  assert.match(previews[0].text,/pf2e.bestiary/);
+  assert.deepEqual([images,fetches],[[],[]]);
+});
+
+test("skip disabled or ambiguous art and recheck the selected pack after confirmation",async()=>{
+  for (const mode of ["disabled","ambiguous","revoked"]) {
+    const {game,send,writes,pack}=mappedSetup();
+    if(mode==="disabled") game.modules.get(moduleId).active=false;
+    if(mode==="ambiguous") {
+      pack.index.set("other",{name:"Beacon",type:"npc"});
+      game.compendiumArt.set(pack.getUuid("other"),{actor:portrait});
+    }
+    const result=await send(unillustrated,()=>{
+      if(mode==="revoked") pack.visible=false;
+      return true;
+    });
+    assert.equal(result.status,mode==="revoked"?"conflict":"created");
+    if(mode==="revoked") assert.equal(writes.length,0);
+    else assert.equal(writes[0].img,undefined);
+  }
+});
+
+test("approved uploads override pack art and the optional gallery matches exact labels only",async()=>{
+  const {game,writes,send,pack}=mappedSetup();
+  assert.equal((await send(creature)).status,"created");
+  assert.match(writes[0].img,/^pwq-artwork/);
+  game.packs.delete(pack.collection);
+  game.modules.get(moduleId).flags={galleryDatasheets:{gallery:{sheet:folder+"data/entries.json"}}};
+  let calls=0;
+  foundry.utils={getRoute:path=>"/prefix/"+path};
+  globalThis.fetch=async (url,opts)=>{
+    assert.equal(url,"/prefix/"+folder+"data/entries.json");
+    assert.equal(opts.mode,"same-origin");
+    calls++;
+    return Response.json([{label:"Beacon",art:{portrait,token,subject,scale:1.1}}]);
+  };
+  assert.equal((await send(unillustrated)).status,"created");
+  assert.equal(writes[1].img,portrait);
+  assert.equal(writes[1].prototypeToken.ring.subject.texture,subject);
+  assert.equal((await send({...unillustrated,name:"Beacon keeper"})).status,"created");
+  assert.equal(writes[2].img,undefined);
+  assert.equal(calls,1);
+});

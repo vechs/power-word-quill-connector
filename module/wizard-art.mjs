@@ -79,3 +79,130 @@ export function tokenizer() {
       legacy.api.autoToken(actor,{nameSuffix:"-" + crypto.randomUUID(), addFrame:true}) };
   }
 }
+
+// Foundry owns premium artwork and pack access. Never request bytes for
+// mapped portraits, copy them to PWQ, or let PWQ supply a package path.
+const title = text => typeof text === "string" ? text.trim().normalize("NFC").toLowerCase() : "";
+function pathFor(path, moduleId) {
+  const match = typeof path === "string" &&
+    /^modules\/([a-zA-Z0-9_-]+)\/(?:[\p{L}\p{N} ()',._-]+\/)*[\p{L}\p{N} ()',._-]+\.(png|webp|jpe?g)$/iu.exec(path);
+  return !!match && (!moduleId || match[1] === moduleId) && !path.split("/").some(p=>p==="." || p==="..") &&
+    game.modules.get(match[1])?.active === true;
+}
+
+function mappedArt(info, moduleId) {
+  if (!pathFor(info?.actor,moduleId)) return;
+  const src = info.token?.texture?.src ?? info.token;
+  const data = {img:info.actor};
+  if (pathFor(src,moduleId)) {
+    const texture = {src};
+    for (const axis of ["scaleX","scaleY"]) {
+      const scale = info.token?.texture?.[axis];
+      if (Number.isFinite(scale) && scale>0 && scale<=10) texture[axis]=scale;
+    }
+    data.prototypeToken = {texture};
+    const ring = info.token?.ring, subject = ring?.subject;
+    if (ring?.enabled === true && pathFor(subject?.texture,moduleId)) {
+      const scale = Number.isFinite(subject.scale) && subject.scale>0 && subject.scale<=10 ? subject.scale : 1;
+      data.prototypeToken.ring = {enabled:true,subject:{texture:subject.texture,scale}};
+    }
+  }
+  return data;
+}
+
+function permitted(pack) {
+  return pack.documentName === "Actor" && pack.visible === true &&
+    pack.testUserPermission?.(game.user,CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) === true &&
+    (pack.metadata?.packageType !== "module" || game.modules.get(pack.metadata.packageName)?.active === true);
+}
+
+function fromPack(pack,id,name) {
+  const row = pack.index?.get(id);
+  if (!permitted(pack) || row?.type !== "npc" || title(row.name)!==name || row.visible===false ||
+      pack.invalidDocumentIds?.has(id)) return;
+  const uuid = pack.getUuid(id);
+  const native = game.compendiumArt?.enabled !== false && game.compendiumArt?.get(uuid);
+  const pf2e = game.pf2e?.system?.moduleArt?.map?.get(uuid);
+  return mappedArt(native) ?? mappedArt({actor:pf2e?.img,token:pf2e?.prototypeToken});
+}
+
+const sheets = new WeakMap();
+async function gallery(module, id, path, signal) {
+  if (!path.startsWith("modules/" + id + "/") ||
+      !/^modules\/[\w-]+\/(?:[\w-]+\/)*[\w.-]+\.json$/.test(path)) return [];
+  const cache = sheets.get(module) ?? new Map();
+  if (!cache.has(path)) {
+    const route = foundry.utils.getRoute(path);
+    const response = await fetch(route, {mode:"same-origin",credentials:"omit",redirect:"error",
+      referrerPolicy:"no-referrer",signal:AbortSignal.any([signal,AbortSignal.timeout(3500)])});
+    const data = JSON.parse(new TextDecoder().decode(await readBytes(response,4*1024*1024)));
+    const rows = [];
+    for (const entry of Object.values(data)) {
+      const art = entry?.art;
+      if (!title(entry?.label) || !pathFor(art?.portrait,id)) continue;
+      rows.push({name:title(entry.label),info:{actor:art.portrait,token:{
+        texture:{src:art.token,scaleX:art.scale,scaleY:art.scale},
+        ring:{enabled:true,subject:{texture:art.subject,scale:art.scale}}
+      }}});
+    }
+    cache.set(path,rows);
+    sheets.set(module,cache);
+  }
+  return cache.get(path);
+}
+
+// Match only unique exact names. A renamed homebrew creature should never
+// silently receive a guessed identity. Prefer the world's configured mapping.
+export async function matchArtwork(name, active, signal) {
+  const key = title(name);
+  let match;
+  if (game.compendiumArt?.size || game.pf2e?.system?.moduleArt?.map?.size) {
+    const collections = new Set();
+    for (const index of [game.compendiumArt, game.pf2e?.system?.moduleArt?.map]) {
+      if (!index || index.enabled===false) continue;
+      for (const uuid of index.keys()) {
+        const collection = /^Compendium\.([\w-]+\.[\w-]+)\.Actor\.[\w-]+$/.exec(uuid)?.[1];
+        if (collection) collections.add(collection);
+      }
+    }
+    for (const collection of collections) {
+      const pack = game.packs?.get(collection);
+      if (!pack || !permitted(pack)) continue;
+      if (!pack.indexed) await pack.getIndex();
+      if (!active() || !permitted(pack)) return;
+      for (const [id,row] of pack.index.entries()) {
+        if (title(row.name)!==key) continue;
+        const data = fromPack(pack,id,key);
+        if (!data) continue;
+        if (match) return;
+        match = {data,label:pack.collection,current:() => game.packs.get(pack.collection)===pack &&
+          JSON.stringify(fromPack(pack,id,key)) === JSON.stringify(data)};
+      }
+    }
+    if (match) return match;
+  }
+  const candidates = [];
+  for (const [id,module] of game.modules.entries()) {
+    if (!module.active || !id.startsWith("pf2e-tokens-")) continue;
+    for (const {sheet} of Object.values(module.flags?.galleryDatasheets ?? {})) {
+      if (typeof sheet === "string") candidates.push({id,module,sheet});
+    }
+  }
+  if (candidates.length>16) return;
+  for (let i=0; i<candidates.length; i+=4) {
+    if (!active()) return;
+    const batch = candidates.slice(i,i+4);
+    const groups = await Promise.all(batch.map(({id,module,sheet})=>gallery(module,id,sheet,signal)));
+    for (const [j,rows] of groups.entries()) {
+      const {id,module} = batch[j];
+      for (const row of rows) {
+        if (row.name!==key) continue;
+        const data = mappedArt(row.info,id);
+        if (!data || match) return;
+        match = {data,label:id,current:()=>game.modules.get(id)===module && module.active &&
+          JSON.stringify(mappedArt(row.info,id)) === JSON.stringify(data)};
+      }
+    }
+  }
+  return match;
+}

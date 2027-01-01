@@ -1,4 +1,4 @@
-import { validArtwork, downloadArtwork, uploadArtwork, tokenizer } from "./wizard-art.mjs";
+import { validArtwork, downloadArtwork, uploadArtwork, tokenizer, matchArtwork } from "./wizard-art.mjs";
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
@@ -561,7 +561,8 @@ export async function createWizard(request, active, signal, review, escape, artw
     }
     if (!lookup.current()) return result("conflict");
   }
-  const live = () => current() && (!lookup || lookup.current());
+  let artMatch;
+  const live = () => current() && (!lookup || lookup.current()) && (!artMatch || artMatch.current());
   // A requested standalone item must never silently replace a GM document
   // or make a second copy. No document identifiers leave this client.
   const reuse = async doc => {
@@ -599,7 +600,18 @@ export async function createWizard(request, active, signal, review, escape, artw
     }
     if (!live()) return result("conflict");
   }
-  const ring = image && type === "Actor" ? tokenizer() : undefined;
+  if (!artwork && type === "Actor" && !data.img && game.modules?.size) {
+    try {
+      artMatch = await matchArtwork(d.name, current, signal);
+    } catch { /* Optional packs must never block creation. */ }
+    if (!live()) return result("conflict");
+    if (artMatch) {
+      Object.assign(data,artMatch.data);
+      preview.text = "Use matching artwork from " + artMatch.label + ".\n" + preview.text;
+    }
+  }
+  const ring = type === "Actor" && (image || (data.img && !data.prototypeToken)) ? tokenizer() : undefined;
+  if (ring && !image) preview.text = "Create a token ring with " + ring.label + ".\n" + preview.text;
   const confirm = !image ? options => review(preview, null, audience, signal, proposal.label, options) : async options => {
     const previewURL = URL.createObjectURL(image);
     const text = "Save the portrait to Foundry’s public data directory" +
@@ -644,8 +656,8 @@ export async function createWizard(request, active, signal, review, escape, artw
       return result("partial");
     }
     if (!allowed() || !currentFolder(folder, type)) return result("partial");
-    if (type === "Actor") data.prototypeToken = {texture:{src:data.img}};
   }
+  if (type === "Actor" && data.img) data.prototypeToken ??= {texture:{src:data.img}};
   const directory = type === "Actor" ? game.actors : game.items;
   let created;
   const expected = spellReceipt(data.items ?? []);
@@ -658,7 +670,7 @@ export async function createWizard(request, active, signal, review, escape, artw
   if (!live() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");
   }
-  if (!spellsIntact(created, expected) || (image && created.img !== data.img)) return result("partial");
+  if (!spellsIntact(created, expected) || (data.img && created.img !== data.img)) return result("partial");
   if (ring) {
     // A failed third-party write is ambiguous. Never retry with another
     // provider, and never tokenize a matching existing Actor or placed token.
