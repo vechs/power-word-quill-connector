@@ -458,6 +458,26 @@ class Session(RelayFixture):
                                     chunk=json.dumps(dict(op="result",status="created")), last=True))
             self.assertEqual((await client.receive_json(timeout=2))["status"],"created")
 
+    async def test_signed_wizard_large_shared_notice(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1,"connector":"1.2.3","wizardNotices":1})
+        text = "Synthetic OGL " + "§" * 32500
+        notice_id = sha256(text.encode()).hexdigest()
+        source = dict(id="a"*64, system="pf2e", revision="test", publication="Synthetic",
+                      license="OGL", export=True, ai=False, notice_id=notice_id)
+        draft = dict(mechanics_fixture(), attribution=[source], game_notices={notice_id:text})
+        command = dict(op="wizard",draft=draft)
+        payload = json.dumps(command, ensure_ascii=False, separators=(",",":"))
+        async with self.client.ws_connect("/v2/browser-wizard",origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            self.assertIn("wizard_notices",(await client.receive_json(timeout=2))["features"])
+            await client.send_str(payload)
+            envelope=await gm.receive_json(timeout=2)
+            self.assertEqual(envelope["request"],command)
+            await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
+                                    chunk=json.dumps(dict(op="result",status="created")), last=True))
+            self.assertEqual((await client.receive_json(timeout=2))["status"],"created")
+
     async def test_signed_wizard_without_library(self):
         command = {"op":"wizard", "draft":dict(mechanics_fixture(), name="Tide · Lantern")}
         payload = json.dumps(command, ensure_ascii=False, separators=(",",":"))
