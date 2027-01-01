@@ -4,7 +4,7 @@ import { fullGM, identified } from "./library.mjs";
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const PACK = /^[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{1,128}$/;
-const WIKI = /\[\[((?![dD][0-9])\p{L}[\p{L}\p{M}\p{N} '’&.,:()–—-]{0,79})(?:\|([a-zA-Z][a-zA-Z0-9-]{0,31}))?\]\]/gu;
+const WIKI = /\[\[((?![dD][0-9])\p{L}[\p{L}\p{M}\p{N} '‘’&.,:()–—-]{0,79})(?:\|([a-zA-Z][a-zA-Z0-9-]{0,31}))?\]\]/gu;
 
 // Keep inline rolls and malformed/nested links out of the wire format. The
 // caller still applies the normal plain-text restrictions to the entire field.
@@ -14,7 +14,7 @@ export function validWiki(text) {
 }
 
 const key = name => name.trim().normalize("NFC").toLowerCase().replace(/\s+/gu, " ");
-const slug = name => key(name).replace(/['’]/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+const slug = name => key(name).replace(/['‘’]/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 const granted = doc => doc?.visible === true &&
   doc.testUserPermission?.(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) === true;
 
@@ -30,9 +30,12 @@ function eligible(entry) {
     entry.type && entry.visible !== false && identified(entry);
 }
 
-function documentMatches(doc, uuid, name, type) {
-  return doc?.documentName === "Item" && !doc.parent && doc.uuid === uuid &&
-    doc.name === name && doc.type === type && granted(doc) && identified(doc);
+function documentMatches(doc, row) {
+  return doc?.documentName === "Item" && !doc.parent && doc.uuid === row.uuid && doc.id === row.id &&
+    doc.name === row.name && doc.type === row.type && granted(doc) && identified(doc) &&
+    (!row.pack || (doc.inCompendium && doc.pack === row.pack.collection)) &&
+    (!Number.isFinite(row.revision) || doc._stats?.modifiedTime === row.revision);
+
 }
 
 function worldItem(id) {
@@ -71,9 +74,13 @@ export async function wizardLookup(active) {
   function record(entry, uuid, pack, id, current) {
     const { name, type } = entry;
     const revision = entry._stats?.modifiedTime, identifier = entry.system?.slug;
-    const row = { name, type, id, uuid, pack, origin:entry._stats?.compendiumSource ?? entry.flags?.core?.sourceId,
-      current:() => current() && entry.name === name && entry.type === type && entry.system?.slug === identifier &&
-        entry._stats?.modifiedTime === revision && eligible(entry) };
+    const row = { name, type, id, uuid, pack, revision,
+      origin:entry._stats?.compendiumSource ?? entry.flags?.core?.sourceId,
+      current() {
+        const fresh = current();
+        return eligible(fresh) && fresh.name === name && fresh.type === type && fresh.system?.slug === identifier &&
+          fresh._stats?.modifiedTime === revision;
+      } };
     add(names, key(name), row);
     if (typeof identifier === "string") add(slugs, slug(identifier), row);
   }
@@ -81,7 +88,8 @@ export async function wizardLookup(active) {
   for (const entry of game.items?.values() ?? []) {
     const id = entry.id, uuid = "Item." + id;
     if (!eligible(entry) || typeof id !== "string" || !ID.test(id) || !granted(entry) || entry.uuid !== uuid) continue;
-    record(entry, uuid, null, id, () => worldItem(id) === entry && granted(entry) && entry.uuid === uuid);
+    record(entry, uuid, null, id, () => worldItem(id) === entry && entry.id === id &&
+      granted(entry) && entry.uuid === uuid && entry);
   }
 
   async function indexPack(pack) {
@@ -96,9 +104,13 @@ export async function wizardLookup(active) {
           pack.invalidDocumentIds?.has(id)) continue;
       const uuid = "Compendium." + pack.collection + ".Item." + id;
       if (pack.getUuid(id) !== uuid || (entry.uuid !== undefined && entry.uuid !== uuid)) continue;
-      record(entry, uuid, pack, id, () => accessible(pack) && pack.index === index && index.get(id) === entry &&
-        !pack.invalidDocumentIds?.has(id) && entry._id === id && pack.getUuid(id) === uuid &&
-        (entry.uuid === undefined || entry.uuid === uuid));
+      record(entry, uuid, pack, id, () => {
+        // Fetching a document can repopulate its row in Foundry's existing index.
+        if (!accessible(pack) || pack.index !== index || pack.invalidDocumentIds?.has(id)) return;
+        const fresh = index.get(id);
+        if (fresh?._id === id && pack.getUuid(id) === uuid &&
+            (fresh.uuid === undefined || fresh.uuid === uuid)) return fresh;
+      });
     }
   }
   const packs = Array.from(game.packs?.values() ?? []).filter(accessible);
@@ -129,14 +141,13 @@ export async function wizardLookup(active) {
   async function item(name, types, source) {
     const row = match(name, types, source);
     if (!row) return null;
-    const { id, pack, uuid } = row;
+    const { id, pack } = row;
     // Repeated spells in prepared slots share a read, never a mutable copy.
     row.loading ??= pack ? pack.getDocument(id) : worldItem(id);
     const doc = await row.loading;
-    if (!valid() || !row.current() || !documentMatches(doc, uuid, row.name, row.type) ||
-        (pack && (doc.pack !== pack.collection || !doc.inCompendium))) stale();
+    if (!valid() || !row.current() || !documentMatches(doc, row)) stale();
     const revision = doc._stats?.modifiedTime;
-    row.fresh ??= () => documentMatches(doc, uuid, row.name, row.type) && doc._stats?.modifiedTime === revision;
+    row.fresh ??= () => documentMatches(doc, row) && doc._stats?.modifiedTime === revision;
     if (!row.fresh()) stale();
     messages.add("Reuse " + row.name + " (" + row.type + ") from " + (pack?.collection ?? "world"));
     return doc;

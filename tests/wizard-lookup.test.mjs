@@ -46,7 +46,7 @@ function setup(user = gm) {
 
 test("bounded wiki tokens allow PF2e names, never roll syntax, labels or nesting", () => {
   for (const text of ["", "Hello", "[[Fireball]] [[Fireball|Spell]]", "[[Fée’s curse: Part 2 (elite)|effect]]",
-    "[[Foo-Bar & Son, Inc.]]", "[[A]][[B]]", "[[" + "Ä".repeat(80) + "]]"]) assert.equal(validWiki(text), true, text);
+    "[[Foo-Bar & Son, Inc.]] [[A ‘piercing’ gaze]]", "[[A]][[B]]", "[[" + "Ä".repeat(80) + "]]"]) assert.equal(validWiki(text), true, text);
   for (const text of ["[[1d20]]", "[[d20]]", "[[/r 1d20]]", "[[Fireball]]{override}", "[[a|b|c]]",
     "[[a|Spell ]]", "[[a\nb]]", "[[ foo]]", "[[foo ]]", "[[[Fireball]]]", "[[[a]]", "[[a]]]",
     "[[@UUID[Item.x]]]", "[[a|Spell{a}]]", "[[a", "a]]", "[[]]", "[[" + "A".repeat(81) + "]]"]) {
@@ -160,6 +160,8 @@ test("a player, assistant GM or expired session cannot index or reuse documents"
 
 test("recheck the same GM, document identity, index, grant and world before and after loading", async () => {
   for (const change of [
+    (p, doc) => { doc.id = "changed"; },
+    (p, doc) => { doc._stats.modifiedTime++; },
     (p, doc) => { doc.type = "effect"; },
     (p, doc) => { doc.uuid = "Item.bogus"; },
     (p, doc) => { doc.visible = false; },
@@ -175,4 +177,18 @@ test("recheck the same GM, document identity, index, grant and world before and 
     const lookup = await wizardLookup(active);
     await assert.rejects(lookup.item("Bolt", "spell"));
   }
+});
+
+test("fetch may repopulate a row in the same index with the same identity and version", async () => {
+  const { pack } = setup();
+  const p = pack(), spell = p.put("arc", "Arc", "spell");
+  p.getDocument = async id => {
+    p.index.set(id, structuredClone(p.index.get(id)));
+    return spell;
+  };
+  const lookup = await wizardLookup(active);
+  assert.equal(await lookup.item("Arc", "spell"), spell);
+  assert.equal(lookup.current(), true);
+  p.index.get("arc")._stats.modifiedTime++;
+  assert.equal(lookup.current(), false);
 });
