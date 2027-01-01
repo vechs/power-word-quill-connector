@@ -610,7 +610,9 @@ export async function createWizard(request, active, signal, review, escape, artw
     } catch { /* Optional packs must never block creation. */ }
     if (!live()) return result("conflict");
     if (artMatch) {
-      Object.assign(data,artMatch.data);
+      // Foundry can normalize nested prototype token fields during creation.
+      // Keep the approved pack snapshot independent for the post-write check.
+      Object.assign(data,structuredClone(artMatch.data));
       preview.text = "Use matching artwork from " + artMatch.label + ".\n" + preview.text;
     }
   }

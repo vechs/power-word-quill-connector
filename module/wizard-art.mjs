@@ -59,19 +59,30 @@ export async function uploadArtwork(image, active) {
   if (!active()) throw Error();
   if (!root.dirs.includes(folder)) await picker.createDirectory("data",folder);
   if (!active()) throw Error();
-  const name = "pwq-" + crypto.randomUUID() + ".png";
-  const file = new File([image], name, {type:"image/png"});
+  const stem = "pwq-" + crypto.randomUUID();
+  const file = new File([image], stem + ".png", {type:"image/png"});
   const saved = await picker.upload("data",folder,file,{}, {notify:false});
-  if (!active() || saved?.path !== folder + "/" + name) throw Error();
-  return saved.path;
+  // Media Optimizer may transcode during upload. Only the extension may change.
+  const base = folder + "/" + stem;
+  const path = saved?.path;
+  if (!active() || (path !== base + ".png" && path !== base + ".webp")) throw Error();
+  return path;
 }
 
 export function tokenizer() {
   const preferred = game.modules?.get("tokenizer-2");
   if (preferred?.active && typeof preferred.api?.tokenize === "function") {
-    return { label:"Tokenizer 2", module:preferred, run:actor => preferred.api.tokenize(actor,{
-      useActorImg:true, forceDynamicRing:true, filename:"pwq-" + crypto.randomUUID()
-    }) };
+    return { label:"Tokenizer 2", module:preferred, async run(actor) {
+      // A Foundry dynamic ring replaces the frame with the world's ring at draw time.
+      const result = await preferred.api.tokenize(actor, {
+        useActorImg:true, forceBakedRing:true, filename:"pwq-" + crypto.randomUUID()
+      });
+      const token = actor.prototypeToken;
+      const src = token?.texture?.src;
+      const expected = result?.prototypeToken?.["prototypeToken.texture.src"];
+      return !token?.ring?.enabled && !!src && src !== actor.img &&
+        (expected ? src === expected : !!result?.path && src.split("?")[0] === result.path);
+    } };
   }
   const legacy = game.modules?.get("vtta-tokenizer");
   if (legacy?.active && typeof legacy.api?.autoToken === "function") {

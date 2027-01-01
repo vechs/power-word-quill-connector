@@ -98,6 +98,39 @@ test("only an approved new item persists a local file and no temporary URLs", as
   assert.doesNotMatch(JSON.stringify([previews,writes]),/pwq\.example|bbbbbbbb/);
 });
 
+function bake(actor,options) {
+  const path="tokenizer/npc-images/"+options.filename+".webp";
+  const src=path+"?v=123";
+  actor.prototypeToken={texture:{src},ring:{enabled:false}};
+  return {path,prototypeToken:{"prototypeToken.texture.src":src}};
+}
+
+test("Media Optimizer WebP paths reach the item, NPC and Tokenizer 2 unchanged",async()=>{
+  const {send,game,picker,writes,images}=setup();
+  const upload=picker.upload;
+  picker.upload=async (...args)=>({path:(await upload(...args)).path.replace(/\.png$/, ".webp")});
+  const rings=[];
+  game.modules.set("tokenizer-2",{active:true,api:{tokenize(actor,options){
+    rings.push([actor.img,actor.prototypeToken.texture.src,options.useActorImg,options.forceBakedRing]);
+    return bake(actor,options);
+  }}});
+  for (const draft of [item,creature]) assert.equal((await send(draft)).status,"created");
+  const paths=images.map(name=>"pwq-artwork/"+name.replace(/\.png$/, ".webp"));
+  assert.deepEqual(writes.map(doc=>doc.img),paths);
+  assert.deepEqual(rings,[[paths[1],paths[1],true,true]]);
+});
+
+test("a converted upload cannot change its directory, basename or append a suffix",async()=>{
+  const {send,picker,writes}=setup();
+  for (const substitute of [base=>base+".jpg",base=>base+"-other.webp",base=>base+".webp?other",
+    base=>"other/"+base+".webp",base=>"https://example.org/"+base+".webp",
+    base=>base+"/../other.webp",base=>base+".webp.svg",()=>undefined]) {
+    picker.upload=async (_,folder,file)=>({path:substitute(folder+"/"+file.name.slice(0,-4))});
+    assert.equal((await send(creature)).status,"partial");
+  }
+  assert.deepEqual(writes,[]);
+});
+
 test("prefer Tokenizer 2, support legacy, preserve a plain portrait when neither is active",async()=>{
   for(const mode of ["preferred","legacy","none","failure"]) {
     const {send,writes,game} = setup();
@@ -106,13 +139,41 @@ test("prefer Tokenizer 2, support legacy, preserve a plain portrait when neither
       legacy++;assert.equal(actor,writes[0]); assert.equal(options.addFrame,true);
     }}});
     game.modules.set("tokenizer-2",{active:["preferred","failure"].includes(mode),api:{tokenize(actor, options){
-      modern++;assert.equal(actor,writes[0]);assert.equal(options.forceDynamicRing,true);
+      modern++;assert.equal(actor,writes[0]);assert.equal(options.forceBakedRing,true);
+      assert.ok(!options.forceDynamicRing);
       if (mode==="failure") throw Error();
+      return bake(actor,options);
     }}});
     assert.equal((await send(creature)).status,mode==="failure"?"partial":"created");
-    assert.equal(writes[0].prototypeToken.texture.src,writes[0].img);
+    if (mode==="preferred") {
+      assert.match(writes[0].prototypeToken.texture.src,/^tokenizer\/npc-images\/pwq-/);
+      assert.equal(writes[0].prototypeToken.ring.enabled,false);
+    } else assert.equal(writes[0].prototypeToken.texture.src,writes[0].img);
     assert.equal(legacy,Number(mode==="legacy"));
     assert.equal(modern,Number(["preferred","failure"].includes(mode)));
+  }
+});
+
+test("a generated subject alone, a stale texture or an active world ring cannot confirm a baked frame",async()=>{
+  for (const mode of ["subject","stale","ring","path"]) {
+    const {send,writes,game}=setup();
+    let calls=0;
+    game.modules.set("tokenizer-2",{active:true,api:{tokenize(actor,options){
+      calls++;
+      const result=bake(actor,options);
+      const token=actor.prototypeToken;
+      if (mode==="subject") {
+        token.ring.subject={texture:token.texture.src};
+        token.texture.src=actor.img;
+      }
+      if (mode==="stale") token.texture.src="other.webp";
+      if (mode==="ring") token.ring.enabled=true;
+      if (mode==="path") return {path:result.path};
+      return result;
+    }}});
+    assert.equal((await send(creature)).status,mode==="path"?"created":"partial");
+    assert.equal(calls,1);
+    assert.equal(writes.length,1);
   }
 });
 
@@ -172,6 +233,22 @@ test("prefer registered unique NPC art and retain native tokens and ring scale",
     ring:{enabled:true,subject:{texture:subject,scale:1.25}}});
   assert.match(previews[0].text,/pf2e.bestiary/);
   assert.deepEqual([images,fetches],[[],[]]);
+});
+
+test("normalizing token defaults during creation does not mutate the reviewed pack snapshot",async()=>{
+  const {send,game,pack}=mappedSetup();
+  const actor=foundry.documents.Actor.implementation;
+  const create=actor.create;
+  actor.create=async data=>{
+    data.prototypeToken.texture.tint="#ffffff";
+    return create(data);
+  };
+  assert.equal((await send(unillustrated)).status,"created");
+  actor.create=async data=>{
+    game.compendiumArt.delete(pack.getUuid("npc"));
+    return create(data);
+  };
+  assert.equal((await send(unillustrated)).status,"conflict");
 });
 
 test("skip disabled or ambiguous art and recheck the selected pack after confirmation",async()=>{
