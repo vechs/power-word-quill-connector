@@ -13,4 +13,5 @@ esac
     -f relay/Containerfile relay
 "$engine" run --rm --platform "$platform" --network none --read-only --tmpfs /tmp --cap-drop=ALL \
     --mount "type=bind,src=$PWD/relay/test_server.py,dst=/app/test_server.py,readonly" \
+    --mount "type=bind,src=$PWD/tests/pf2e-mechanics.json,dst=/tests/pf2e-mechanics.json,readonly" \
     --entrypoint python call-notes-relay:test -B /app/test_server.py
