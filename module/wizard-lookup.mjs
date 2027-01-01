@@ -42,6 +42,23 @@ function worldItem(id) {
   return game.items?.get ? game.items.get(id) : game.items?.find(item => item.id === id);
 }
 
+function eligibleWorld(entry) {
+  return eligible(entry) && typeof entry.id === "string" && ID.test(entry.id) &&
+    granted(entry) && entry.uuid === "Item." + entry.id;
+}
+
+// A GM can import an item in another window while this review is open.
+// Recheck the live directory immediately before each standalone write.
+export function worldMatch(name, type) {
+  const title = key(name), identifier = slug(name);
+  for (const entry of game.items?.values() ?? []) {
+    if (entry.type === type && eligibleWorld(entry) &&
+        (key(entry.name) === title || (identifier && typeof entry.system?.slug === "string" &&
+          slug(entry.system.slug) === identifier))) return true;
+  }
+  return false;
+}
+
 function unique(rows, source) {
   if (source) {
     const same = rows.filter(row => row.uuid === source || row.origin === source);
@@ -87,7 +104,7 @@ export async function wizardLookup(active) {
 
   for (const entry of game.items?.values() ?? []) {
     const id = entry.id, uuid = "Item." + id;
-    if (!eligible(entry) || typeof id !== "string" || !ID.test(id) || !granted(entry) || entry.uuid !== uuid) continue;
+    if (!eligibleWorld(entry)) continue;
     record(entry, uuid, null, id, () => worldItem(id) === entry && entry.id === id &&
       granted(entry) && entry.uuid === uuid && entry);
   }

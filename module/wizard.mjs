@@ -1,4 +1,4 @@
-import { wizardLookup, validWiki } from "./wizard-lookup.mjs";
+import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
 import { createEncounter, privateDocument } from "./encounter.mjs";
@@ -602,9 +602,11 @@ export async function createWizard(request, active, signal, review, escape) {
     if (!await review(preview, null, audience, signal, proposal.label)) return result("rejected");
     if (!live() || !referencesCurrent(d, selection)) return result("conflict");
   }
-  const allowed = () => live() && referencesCurrent(d, selection);
+  const allowed = () => live() && referencesCurrent(d, selection) &&
+    (d.kind !== "item" || !worldMatch(d.name, data.type));
   if (encounter) return result(await createEncounter(d, data, selection, allowed,
     () => referencesCurrent(d, selection), escape));
+  if (!allowed()) return result("conflict");
   const folder = await exportFolder(type, allowed);
   if (!folder || !allowed() || !currentFolder(folder, type)) return result("conflict");
   data.folder = folder.id;

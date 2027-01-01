@@ -119,6 +119,18 @@ test("same-type standalone gear opens only on GM approval, without duplicate wri
   assert.equal(writes.length,0);
 });
 
+test("a world item arriving during GM review prevents duplicate creation", async () => {
+  for (const description of ["", gear.description]) {
+    const {add, send, writes} = setup();
+    const result = await send({...gear,description}, () => {
+      add("new","LANTERN","equipment");
+      return true;
+    });
+    assert.equal(result.status, "conflict");
+    assert.equal(writes.length, 0);
+  }
+});
+
 test("new gear with a same-name spell is created with a typed link, not reused", async () => {
   const {add, send, writes} = setup();
   add("notGear","Lantern","spell");
