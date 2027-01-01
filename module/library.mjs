@@ -1060,6 +1060,7 @@ function review(request, previous, recipients, signal, creation, options) {
         ${!previous && !reuse ? "<p>Destination · " + EXPORTS + " (create missing root folders)</p>" : ""}
       <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
+          ${request.previewURL?.startsWith("blob:") ? `<img src="${escape(request.previewURL)}" style="max-height:120px;max-width:100%;object-fit:contain" alt="Proposed artwork">` : ""}
           ${reviewPanel(reuse ? "Existing item" : "Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
         </div>
         ${options?.content ?? ""}`,
@@ -1535,7 +1536,8 @@ export class Library {
 // A connected full GM may receive a signed proposal without a desktop reader.
 // Keep this path separate from Library.handle: no list, read, publish or sync.
 export class WizardReview {
-  constructor(socket) {
+  constructor(socket, artwork = false) {
+    this.artwork = artwork;
     this.socket = socket;
     this.user = game.user;
     this.world = game.world;
@@ -1546,7 +1548,7 @@ export class WizardReview {
     this.controller = this.session = undefined;
   }
 
-  async handle({ session, request, close, wizard }) {
+  async handle({ session, request, close, wizard, artworkOrigin }) {
     if (close) {
       if (session === this.session) this.close();
       return;
@@ -1560,7 +1562,8 @@ export class WizardReview {
     this.controller = new AbortController();
     const { signal } = this.controller;
     const active = () => !signal.aborted && current();
-    const response = await createWizard(request, active, signal, review, escape);
+    const response = await createWizard(request, active, signal, review, escape,
+      this.artwork ? artworkOrigin : undefined);
     if (active()) {
       this.socket.send(JSON.stringify({ library:2, wizardGrant:1, session,
         chunk:JSON.stringify(response), last:true }));

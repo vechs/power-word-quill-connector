@@ -1,3 +1,4 @@
+import { validArtwork, downloadArtwork, uploadArtwork, tokenizer } from "./wizard-art.mjs";
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
@@ -529,14 +530,20 @@ function referencesCurrent(d, selection) {
     game.actors.get(id) === actor && actor.id === id && actor.name === name && candidate(actor, d.creatures[i].level));
 }
 
-export async function createWizard(request, active, signal, review, escape) {
+export async function createWizard(request, active, signal, review, escape, artworkOrigin) {
   const result = status => ({ op: "result", status });
   const { user, world, system } = game;
   const current = () => active() && game.user === user && game.world === world &&
     game.system === system && system?.id === "pf2e";
   if (!current()) return result("conflict");
-  if (!exact(request, ["op", "draft"]) || request.op !== "wizard" || !valid(request.draft)) return result("failed");
+  if (!exact(request, ["op", "draft"]) || request.op !== "wizard" || !request.draft) return result("failed");
   const d = structuredClone(request.draft);
+  const artwork = d.artwork;
+  if (Object.hasOwn(d,"artwork")) {
+    if (!["monster","item"].includes(d.kind) || !validArtwork(artwork, artworkOrigin)) return result("failed");
+    delete d.artwork;
+  }
+  if (!valid(d)) return result("failed");
   // Build the inert preview and exact source before yielding to the reviewer.
   const labels = resolveLabels(d);
   let lookup, existing, sources = noItems;
@@ -583,7 +590,27 @@ export async function createWizard(request, active, signal, review, escape) {
     "hidden from navigation. Link a new inactive, unstarted Combat named PWQ Encounter to that scene. " +
     "The current scene and active combat stay unchanged.\n\n" + preview.text;
   const audience = encounter ? "Game masters only for scene and journal. The combat tracker may show PWQ Encounter." : "Game masters only";
-  const selection = await review(preview, null, audience, signal, proposal.label, localOptions(d, escape));
+  let image;
+  if (artwork) {
+    try {
+      image = await downloadArtwork(artwork, artworkOrigin, signal);
+    } catch {
+      return result("failed");
+    }
+    if (!live()) return result("conflict");
+  }
+  const ring = image && type === "Actor" ? tokenizer() : undefined;
+  const confirm = !image ? options => review(preview, null, audience, signal, proposal.label, options) : async options => {
+    const previewURL = URL.createObjectURL(image);
+    const text = "Save the portrait to Foundry’s public data directory" +
+      (ring ? " and create a token ring with " + ring.label : "") + ".\n" + preview.text;
+    try {
+      return await review({ ...preview, previewURL, text }, null, audience, signal, proposal.label, options);
+    } finally {
+      URL.revokeObjectURL(previewURL);
+    }
+  };
+  const selection = await confirm(localOptions(d, escape));
   if (!selection) return result("rejected");
   if (!live()) return result("conflict");
   if (selection !== true) {
@@ -599,7 +626,7 @@ export async function createWizard(request, active, signal, review, escape) {
       if (!live() || lookup.ambiguous(d.name, "treasure")) return result("conflict");
       if (treasure) return reuse(treasure);
     }
-    if (!await review(preview, null, audience, signal, proposal.label)) return result("rejected");
+    if (!await confirm()) return result("rejected");
     if (!live() || !referencesCurrent(d, selection)) return result("conflict");
   }
   const allowed = () => live() && referencesCurrent(d, selection) &&
@@ -610,6 +637,15 @@ export async function createWizard(request, active, signal, review, escape) {
   const folder = await exportFolder(type, allowed);
   if (!folder || !allowed() || !currentFolder(folder, type)) return result("conflict");
   data.folder = folder.id;
+  if (image) {
+    try {
+      data.img = await uploadArtwork(image, () => allowed() && currentFolder(folder, type));
+    } catch {
+      return result("partial");
+    }
+    if (!allowed() || !currentFolder(folder, type)) return result("partial");
+    if (type === "Actor") data.prototypeToken = {texture:{src:data.img}};
+  }
   const directory = type === "Actor" ? game.actors : game.items;
   let created;
   const expected = spellReceipt(data.items ?? []);
@@ -622,5 +658,19 @@ export async function createWizard(request, active, signal, review, escape) {
   if (!live() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");
   }
-  return result(spellsIntact(created, expected) ? "created" : "partial");
+  if (!spellsIntact(created, expected) || (image && created.img !== data.img)) return result("partial");
+  if (ring) {
+    // A failed third-party write is ambiguous. Never retry with another
+    // provider, and never tokenize a matching existing Actor or placed token.
+    if (game.actors.get(created.id) !== created || tokenizer()?.module !== ring.module) return result("partial");
+    try {
+      const receipt = await ring.run(created);
+      if (!live() || receipt === false || receipt === null ||
+          game.actors.get(created.id) !== created || created.img !== data.img ||
+          !inFolder(created, folder) || !privateDocument(created)) return result("partial");
+    } catch {
+      return result("partial");
+    }
+  }
+  return result("created");
 }

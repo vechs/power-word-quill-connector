@@ -473,8 +473,9 @@ async function connect(version) {
           const connector = game.modules?.get(MODULE)?.version;
           if (data.wizard === 1 && fullGM() && game.system?.id === "pf2e" &&
             typeof connector === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(connector)) {
-            if (data.wizardGrant === true) wizardReview = new WizardReview(ws);
-            ws.send(JSON.stringify({ wizard:1, connector }));
+            const art = data.wizardGrant === true && data.wizardArtwork === 1;
+            if (data.wizardGrant === true) wizardReview = new WizardReview(ws, art);
+            ws.send(JSON.stringify({ wizard:1, connector, ...(art ? {wizardArtwork:1} : {}) }));
           }
           if (recorder && fullGM() && HEX.test(recorder)) {
             if (data.gmEvents === 1) ws.send(JSON.stringify({ recorder }));
