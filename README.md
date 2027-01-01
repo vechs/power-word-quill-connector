@@ -359,6 +359,14 @@ For a matching standalone item, **Use existing** opens the original unchanged. R
 - **Text only** also marks unrecognised traits, languages, skills, defences and senses. Use the system slug or a space-separated English equivalent. Unmatched labels remain in the item description or private NPC notes. Unsupported structured records in the PWQ library stay there and cannot be sent to the connector.
 - **Rules** support FlatModifier, Resistance, Weakness, RollOption and DamageDice. Up to 16 roll options can form a condition. All must match. Numeric modifiers and defences also accept the single expression `@actor.level`. An action cost, frequency, trigger or requirement alone does not restrict a rule to a particular roll. Review every selector and condition before creating the document.
 
+#### Artwork for new items and NPCs
+
+An approved PWQ upload takes priority. Use the paired GM workflow with an updated relay and module. The signed review can fetch a temporary PNG from the approved PWQ origin. Check the artwork in the preview. Approving saves a new file in `pwq-artwork` in Foundry’s public data directory. Only the new document receives the local path. Existing items are never overwritten. If the operation stops after upload, check that directory as well as the document before trying again.
+
+For new NPCs without an upload, the connector checks for a unique exact name among eligible [Foundry compendium art mappings](https://foundryvtt.com/api/v14/classes/foundry.helpers.media.CompendiumArt.html) and PF2e pack mappings. The fallback checks locally installed Paizo token gallery catalogues on active modules. Keep the original NPC name to use exact matching. Missing, ambiguous or unavailable artwork leaves Foundry’s defaults in place. Premium art stays in Foundry.
+
+A supplied token keeps its existing framing. For a portrait alone, active [Tokenizer 2](https://docs.ddb.mrprimate.co.uk/docs/tokenizer-2/api) takes precedence and applies a dynamic ring. Otherwise the connector can use [Tokenizer](https://github.com/MrPrimate/tokenizer#calling-tokenizer) with its automatic frame. With neither module available, the portrait doubles as the prototype token. A failed token operation can leave an NPC in place. Inspect the sheet before continuing.
+
 Each item or feature can have up to 32 rules. NPC feature lists and trait lists allow up to 256 entries each. The draft must fit within 30,000 UTF-8 bytes of compact JSON and the whole message within 32 KiB. Omit empty optional lists. If the limits are exceeded, the proposal is rejected in full.
 
 The active GM can choose **Treasure** or **Add an action** for an NPC during the review. Confirm the additions in a second preview before creating the document.
