@@ -39,6 +39,8 @@ For every commit Codex helps author, include `Co-authored-by: Codex <noreply@ope
 
 ## Checks and releases
 
+Keep the optional v14 NPC acceptance scenario in an empty disposable root, behind both typed fixture confirmation and actual GM review. Never ship fixtures in module archives. Run `node --test tests/acceptance.test.mjs` to exercise cancellation and zero, one and ten strike checks.
+
 Use `vechs/power-word-quill-connector` for GitHub links and image source labels. From v0.2.4 the Foundry module ID is `power-word-quill-connector`. Earlier installations need a one-time reinstall and pairing. The image stays at `ghcr.io/vechs/call-notes-relay`. Before tagging, confirm the manifest URL matches the current repository’s `releases/latest/download/module.json` exactly.
 
 From this checkout, use Node 22+, Python with the relay dependencies, OpenSSL and temporary loopback sockets. Use synthetic credentials and fixtures.

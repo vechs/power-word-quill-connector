@@ -56,3 +56,35 @@ test("mixed disposable journal round trips with separate GM and player projectio
   await assert.rejects(check(Library));
   assert.equal(count(), 1);
 });
+
+test("disposable actor exports require two approvals and preserve conditional damage at v14 strike limits", async () => {
+  const { WizardReview } = await import("../module/library.mjs");
+  const { checkExport } = await import("./acceptance/fixture.mjs");
+  for (const strikes of [0, 1, 10]) {
+    disposable();
+    let writes = 0;
+    foundry.documents.Actor = {implementation:{async create(data) {
+      writes++;
+      game.actors = collection(data);
+      return data;
+    }}};
+    await assert.rejects(checkExport(WizardReview, 11, () => world));
+    assert.equal(await checkExport(WizardReview, strikes, () => null), false);
+    await assert.rejects(checkExport(WizardReview, strikes, () => {
+      game.messages = collection({});
+      return world;
+    }));
+    game.messages = collection();
+    for (const choice of ["reject", "publish"]) {
+      const shown = Promise.withResolvers();
+      foundry.applications.api.DialogV2.prototype.render = async function() { shown.resolve(this); };
+      const pending = checkExport(WizardReview, strikes, () => world);
+      const dialog = await Promise.race([shown.promise, pending.then(() => assert.fail("missing review"))]);
+      assert.equal(writes, 0);
+      dialog.choose(choice);
+      assert.equal(await pending, choice === "publish");
+    }
+    assert.equal(writes, 1);
+    await assert.rejects(checkExport(WizardReview, strikes, () => world));
+  }
+});

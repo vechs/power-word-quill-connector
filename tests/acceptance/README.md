@@ -13,3 +13,11 @@ Use a licensed, isolated localhost installation. Never point the fixture at a re
 5. Record the Foundry build, PF2e version, connector commit and per-role pass counts. For optional module compatibility, repeat in another fresh root with the desired Enhanced Journal version enabled, keeping the fixture journal native. This does not certify custom sheet fields. Stop the isolated test instance before disposing of that root.
 
 The fixture uses Foundry's [DialogV2 prompt](https://foundryvtt.com/api/v14/classes/foundry.applications.api.DialogV2.html#prompt) and [JournalEntry creation](https://foundryvtt.com/api/v14/classes/foundry.documents.JournalEntry.html#create). Both the fixture and its manifest stay outside the release archives.
+
+## Optional export check in a separate empty root
+
+Use `python3 tests/acceptance/prepare.py --strikes 0` in step 1 for the NPC check. Repeat with `--strikes 1` and `--strikes 10` in fresh disposable roots. Complete step 2 as above. Enable both modules with the relay disconnected. The fixture uses the production review handler with an in-memory reply sink. It never registers a real GM or generates credentials.
+
+As the active full GM, type the exact world ID to *request* the synthetic sentinel. Leave local additions blank and reject the first review. Confirm no Actor was created. Reload, request again, review the NPC in Foundry and approve the creation. Expect one private NPC under **PWQ Exports** and a notification confirming the requested strike count. The first strike, if present, must have a manual damage condition and no automatically applied damage. For a failure or uncertain result, inspect the disposable directory and start over in a fresh root. The fixture never removes or retries a write. No ordinary campaign, licensed assets or server credentials belong in these tests.
+
+The Node suite simulates this flow on every source check. Live module compatibility still requires a licensed isolated instance. Verify optional token tools separately on a disposable scene. This NPC has no supplied artwork. To add the spell regression in an authorised environment, set `PWQ_PF2E_SOURCE` and `PWQ_PF2E_CACHE` to a v14 checkout and its matching description-bearing index, then run `node --test tests/wizard-source.test.mjs`. A skipped test does not establish catalogue coverage.

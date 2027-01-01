@@ -75,3 +75,45 @@ export async function check(Library) {
     library.close();
   }
 }
+
+// Optional isolated actor exercise. The caller chooses only the fixture size.
+// No arbitrary source, installed world identifiers or saved tokens are used.
+export async function checkExport(WizardReview, strikes, confirm) {
+  requireTest([0, 1, 10].includes(strikes) && writable());
+  const user = game.user, initialWorld = game.world;
+  if (await confirm() !== world) return false;
+  requireTest(user === game.user && initialWorld === game.world && writable());
+  const draft = {name:"PWQ synthetic sentinel", kind:"monster", system:"pf2e",
+    description:"A disposable test sentinel.", level:3, hp:20, ac:15,
+    fortitude:2, reflex:5, will:4, perception:6, speed:25};
+  if (strikes) {
+    draft.attacks = Array.from({length:strikes}, (_, i) => ({
+      name:"PWQ synthetic strike " + (i + 1), attack:7, damage:"1d6+3",
+      damage_type:"slashing", ...(i ? {} : {damage_condition:"Only in mist"})
+    }));
+  }
+  const frames = [];
+  const socket = { readyState:WebSocket.OPEN, send(data) { frames.push(JSON.parse(data)); },
+    close() { this.readyState = 3; } };
+  const review = new WizardReview(socket);
+  try {
+    await review.handle({session:"fixture", wizard:1, request:{op:"wizard", draft}});
+    requireTest(eligible() && game.user === user && game.world === initialWorld &&
+      frames.length === 1 && frames[0].wizardGrant === 1 && frames[0].session === "fixture");
+    const result = JSON.parse(frames[0].chunk);
+    if (result.status === "rejected" && writable()) return false;
+    requireTest(result.status === "created" && game.actors.size === 1);
+    const actor = Array.from(game.actors)[0];
+    requireTest(actor.type === "npc" && actor.name === draft.name && actor.ownership.default === 0);
+    const attacks = Array.from(actor.items).filter(item => item.type === "melee");
+    requireTest(attacks.length === strikes);
+    if (strikes) {
+      const manual = attacks.find(item => item.name === draft.attacks[0].name);
+      requireTest(manual?.system.description.value.includes("Only in mist") &&
+        Object.keys(manual.system.damageRolls).length === 0);
+    }
+    return true;
+  } finally {
+    review.close();
+  }
+}
