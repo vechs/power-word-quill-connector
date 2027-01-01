@@ -1,6 +1,6 @@
 import { clean, Encounters, EventHistory, FILTERS, markersEnabled, project } from "./events.mjs";
 
-import { digest, fullGM, journalCoverage, Library } from "./library.mjs";
+import { digest, fullGM, journalCoverage, Library, WizardReview } from "./library.mjs";
 
 const MODULE = "power-word-quill-connector";
 const PROTOCOL = 1;
@@ -14,7 +14,7 @@ let rejections = 0;
 let history = new EventHistory();
 let status = "Offline", waitingForGM = false;
 let connectedWorld;
-let lastRoster, library, detailedRolls = false, styledRolls = false, showDice = false;
+let lastRoster, library, wizardReview, detailedRolls = false, styledRolls = false, showDice = false;
 
 function report(message) {
   if (status === message) return;
@@ -347,6 +347,8 @@ function stop(message = "Offline") {
   connectedWorld = undefined;
   lastRoster = undefined;
   encounters = undefined;
+  wizardReview?.close();
+  wizardReview = undefined;
   library?.close();
   library = undefined;
   socket?.close();
@@ -443,6 +445,11 @@ async function connect(version) {
       if (version !== generation) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return fail(UPGRADE); }
+      if (ready && data?.library === 2 && data.wizardGrant !== undefined) {
+        if (!wizardReview || data.wizardGrant !== 1) return ws.close();
+        void wizardReview.handle(data).catch(() => ws.close());
+        return;
+      }
       if (ready && data?.library === 2 && library) {
         void library.handle(data).catch(() => ws.close());
         return;
@@ -466,6 +473,7 @@ async function connect(version) {
           const connector = game.modules?.get(MODULE)?.version;
           if (data.wizard === 1 && fullGM() && game.system?.id === "pf2e" &&
             typeof connector === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(connector)) {
+            if (data.wizardGrant === true) wizardReview = new WizardReview(ws);
             ws.send(JSON.stringify({ wizard:1, connector }));
           }
           if (recorder && fullGM() && HEX.test(recorder)) {

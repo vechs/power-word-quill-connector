@@ -178,3 +178,34 @@ test("range increments and fixed ranges survive review for primary and additiona
   assert.deepEqual(f.writes[0].data.items.map(i => i.system.range),
     [{increment:60,max:null},{increment:null,max:30},undefined]);
 });
+
+test("signed channel is create-only, requires active GM review and closes pending dialogs on disconnect", async () => {
+  const { WizardReview } = await import("../module/library.mjs");
+  const message = {session:"signed",wizard:1,request:{op:"wizard",draft:monster}};
+  for (const op of ["list","publish","read"]) {
+    const f = setup();
+    await new WizardReview(f.socket).handle({...message,request:{op}});
+    assert.equal(f.socket.readyState,3);
+    assert.deepEqual(f.controls,[]);
+    assert.deepEqual(f.writes,[]);
+  }
+  for (const action of ["publish","reject","disconnect","lostGM"]) {
+    const f = setup(), sent = [];
+    f.socket.send = payload => sent.push(JSON.parse(payload));
+    const channel = new WizardReview(f.socket);
+    const dispatched = channel.handle(message);
+    assert.equal(f.controls.length,1);
+    assert.equal(f.controls[0].options.buttons.find(b => b.default).action,"reject");
+    assert.equal(f.writes.length,0);
+    if (action === "disconnect") await channel.handle({session:"signed",close:true});
+    if (action === "lostGM") game.users.activeGM = undefined;
+    f.controls[0].choose(action === "reject" ? "reject" : "publish");
+    await dispatched;
+    assert.equal(f.writes.length,action === "publish" ? 1 : 0);
+    if (action === "publish" || action === "reject") {
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].wizardGrant,1);
+      assert.deepEqual(JSON.parse(sent[0].chunk),{op:"result",status:action === "reject" ? "rejected" : "created"});
+    } else assert.deepEqual(sent,[]);
+  }
+});

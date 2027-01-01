@@ -1153,7 +1153,7 @@ class Library:
 
     async def serve(self, ws, sync=False, current=None, layout=False, levels=False, browser=False, wizard=False,
                     book_pages=False, directory=False, journal_preview=False, pf2e_kinds=False, choices=False,
-                    capabilities=None):
+                    capabilities=None, grant=None):
         self.wizard = wizard
         self.choices = choices
         requested = False
@@ -1183,9 +1183,14 @@ class Library:
                     requested = True
                     self.timer.cancel()
                 elif wizard:
-                    if not self.gm or not current() or not valid_wizard(request):
+                    # Verify the exact frame once at dispatch. The GM may finish
+                    # reviewing after grant expiry, but no second submission is valid.
+                    if (requested or not self.gm or not current() or not valid_wizard(request) or
+                            (grant and (time.time() >= grant["expires"] or
+                                        hashlib.sha256(frame.data.encode()).hexdigest() != grant["digest"]))):
                         await ws.send_json({"op": "result", "status": "failed"})
                         break
+                    requested = True
                     self.timer.cancel()
                 elif browser:
                     if not current():
@@ -1241,6 +1246,8 @@ class Library:
                     self.pending["pf2eKinds"] = True
                 if wizard:
                     envelope["wizard"] = 1
+                    if grant:
+                        envelope["wizardGrant"] = 1
                 if snapshot:
                     envelope["snapshot"] = 1
                 if self.sync or self.directory:
@@ -1273,7 +1280,8 @@ class Library:
                 self.detach()
                 if not self.module.closed:
                     await asyncio.wait_for(self.module.send_json(
-                        {"library": 2, "session": session, "close": True}), 3)
+                        {"library": 2, "session": session, "close": True,
+                         **({"wizardGrant": 1} if grant else {})}), 3)
 
 
 class WorldSession:
@@ -1301,6 +1309,30 @@ class WorldSession:
             features.append("wizard_grant")
         return {"relay": RELAY_VERSION, "connector": live, "features": features}
 
+    def redeem(self, auth):
+        """Spend an exact-world, exact-proposal grant before any await or GM dispatch."""
+        key = self.cfg.wizard_secret
+        if (not key or not self.gm or self.gm.closed or not self.wizard or self.wizard.reader or
+                set(auth) != {"world", "nonce", "expires", "digest", "proof"} or
+                auth["world"] != self.cfg.world or type(auth["expires"]) is not int or
+                type(auth["nonce"]) is not str or not re.fullmatch("[0-9a-f]{32}", auth["nonce"]) or
+                not all(type(auth[k]) is str and HEX.fullmatch(auth[k]) for k in ("digest", "proof"))):
+            raise ValueError()
+        now = time.time()
+        nonce, expires = auth["nonce"], auth["expires"]
+        if not now < expires <= now + 60:
+            raise ValueError()
+        message = f"pwq-wizard-v1:{self.cfg.world}:{expires}:{nonce}:{auth['digest']}"
+        proof = hmac.new(key.encode("ascii"), message.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(proof, auth["proof"]):
+            raise ValueError()
+        # Retain replay protection through reconnects without persisting credentials.
+        self.spent = {n: exp for n, exp in self.spent.items() if exp > now}
+        if nonce in self.spent or len(self.spent) >= 1024:
+            raise ValueError()
+        self.spent[nonce] = expires
+        return self.wizard
+
     def revoke(self, module, invalid):
         bridge = self.libraries.pop(module, None)
         if bridge and bridge.reader:
@@ -1309,6 +1341,11 @@ class WorldSession:
     async def control(self, ws, user, version, packet):
         if type(packet) is not dict or packet.get("library") != 2:
             return False
+        if "wizardGrant" in packet:
+            if not self.wizard or ws is not self.gm or packet["wizardGrant"] != 1:
+                raise ValueError()
+            await self.wizard.receive(packet)
+            return True
         if packet == {"library": 2, "revoke": True}:
             if self.snapshots:
                 self.snapshots.revoke(self.cfg.world, user)
@@ -1413,6 +1450,10 @@ class WorldSession:
                                 not CONNECTOR_VERSION.fullmatch(packet["connector"])):
                             raise ValueError()
                         self.connector = packet["connector"]
+                        if self.cfg.wizard_secret:
+                            # This channel never enters libraries, registrations,
+                            # snapshots or event subscriptions.
+                            self.wizard = Library(self.cfg.world, ws, user, True, None)
                         continue
                     if await self.control(ws, user, version, packet):
                         continue
@@ -1443,7 +1484,9 @@ class WorldSession:
             invalid = []
             self.revoke(ws, invalid)
             if self.gm is ws:
-                self.gm = self.connector = None
+                if self.wizard and self.wizard.reader:
+                    invalid.append(self.wizard.detach())
+                self.gm = self.connector = self.wizard = None
                 self.recorder = None
                 await self.replace_roster({})
             else:
@@ -1771,7 +1814,7 @@ class Relay:
         if request.path not in self.BROWSER_PATHS:
             raise web.HTTPNotFound()
         # An authorised browser cannot supply a WebSocket Authorization header.
-        # Pin the viewer origin first, then require the correct world AND token.
+        # Pin the viewer origin before checking the world and scoped credential.
         origins = request.headers.getall("Origin", [])
         if len(origins) != 1 or origins[0] not in self.cfg.pwq_origins or "Authorization" in request.headers:
             raise web.HTTPForbidden()
@@ -1788,11 +1831,23 @@ class Relay:
                 await ws.prepare(request)
                 self.sockets.add(ws)
                 frame = await ws.receive_str(timeout=5)
-                if len(frame.encode()) > 256:
+                if len(frame.encode()) > (384 if wizard else 256):
                     raise ValueError()
                 auth = json.loads(frame)
             finally:
                 self.pending -= 1
+            if wizard and type(auth) is dict and "proof" in auth:
+                if not valid_id(auth.get("world")) or auth["world"] not in self.worlds:
+                    raise ValueError()
+                world = self.worlds[auth["world"]]
+                bridge = world.redeem(auth)
+
+                def connected():
+                    return world.wizard is bridge and world.gm is bridge.module and not (ws.closed or bridge.module.closed)
+
+                await bridge.serve(ws, current=connected, browser=True, wizard=True,
+                                   capabilities=world.capabilities(), grant=auth)
+                return ws
             if (type(auth) is not dict or set(auth) != {"world", "token"}
                     or not valid_id(auth["world"]) or type(auth["token"]) is not str
                     or not HEX.fullmatch(auth["token"])):

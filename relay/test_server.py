@@ -1,6 +1,9 @@
 """Synthetic HTTPS and WebSocket integration with a temporary local CA."""
 from hashlib import sha256
 import asyncio
+import hmac
+import secrets
+import time
 import json
 import unittest
 import ssl
@@ -18,6 +21,7 @@ from server import RELAY_VERSION, AuthLimits, Config, World, application, valid_
 
 ORIGIN = "https://table.example.org"
 PORTAL = "https://quill.example.org"
+WIZARD_KEY = "8" * 64
 GM = "a" * 64
 SECOND_GM = "f" * 64
 THREE = "d" * 64
@@ -41,6 +45,11 @@ def bearer(key):
 
 
 class Configuration(unittest.TestCase):
+    def test_wizard_keys_are_distinct(self):
+        for invalid in ("", "a", GM, SECOND_GM, WIZARD_KEY):
+            with self.assertRaises(ValueError):
+                Config(ORIGIN,(World("game",GM,invalid),World("table",SECOND_GM,WIZARD_KEY)))
+
     def read(self, extra):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.yaml"
@@ -209,7 +218,10 @@ class RelayFixture(unittest.IsolatedAsyncioTestCase):
         mock = TestServer(upstream)
         await mock.start_server()
         self.addAsyncCleanup(mock.close)
-        config = Config(ORIGIN, (World("game", GM), World("table", SECOND_GM)),
+        worlds = (World("game", GM), World("table", SECOND_GM))
+        if self._testMethodName.startswith("test_signed_wizard"):
+            worlds = (World("game", GM, WIZARD_KEY),)
+        config = Config(ORIGIN, worlds,
                         foundry_url=str(mock.make_url("/")), tls_certificate="cert.pem", tls_key="key.pem",
                         auth_attempts_per_minute=40, pwq_origins=(PORTAL,))
         server = TestServer(application(config))
@@ -408,6 +420,79 @@ class Session(RelayFixture):
         self.assertTrue(valid_response(pack, request, "game", "gm", True, True))
         self.assertFalse(valid_response(pack, dict(request, snapshot=True), "game", "gm", True, True))
         self.assertFalse(valid_response(pack, request, "game", "a", False, True))
+
+    @staticmethod
+    def signed(payload, seconds=30, world="game", key=WIZARD_KEY):
+        expires = int(time.time()) + seconds
+        nonce = secrets.token_hex(16)
+        digest = sha256(payload.encode()).hexdigest()
+        message = f"pwq-wizard-v1:{world}:{expires}:{nonce}:{digest}"
+        return dict(world=world, nonce=nonce, expires=expires, digest=digest,
+                    proof=hmac.new(key.encode(), message.encode(), sha256).hexdigest())
+
+    async def rejected_grant(self, auth, path="/v2/browser-wizard"):
+        async with self.client.ws_connect(path, origin=PORTAL) as client:
+            await client.send_json(auth)
+            self.assertEqual((await client.receive(timeout=2)).data, 1008)
+
+    async def test_signed_wizard_without_library(self):
+        command = {"op":"wizard", "draft":dict(mechanics_fixture(), name="Tide · Lantern")}
+        payload = json.dumps(command, ensure_ascii=False, separators=(",",":"))
+        grant = self.signed(payload)
+        await self.rejected_grant(grant)
+        gm = await self.roster()
+        await self.rejected_grant(grant)  # No connector negotiation yet
+        await gm.send_json({"wizard":1, "connector":"1.2.3"})
+        response = await self.client.get("/compatibility.json")
+        info = {"connector":"1.2.3", "relay":RELAY_VERSION,
+                "features":["export_folders","encounter_set","strike_range","wizard_grant"]}
+        self.assertEqual(await response.json(), info)
+        for route in ("/v2/browser-library", "/v2/browser-choices", "/v1/browser-events"):
+            await self.rejected_grant(grant, route)
+        for bad in (dict(grant,nonce="0"*32), self.signed(payload,-1), self.signed(payload,90),
+                    dict(grant,token=THREE), self.signed(payload,world="other"),
+                    self.signed(payload,key=GM), dict(grant,digest="0"*64)):
+            await self.rejected_grant(bad)
+        await self.library(WIZARD_KEY,403)
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(grant)
+            self.assertEqual(await client.receive_json(timeout=2), dict(info,op="ready"))
+            await self.rejected_grant(grant)
+            await client.send_str(payload)
+            envelope = await gm.receive_json(timeout=2)
+            self.assertEqual(envelope["request"],command)
+            self.assertEqual(envelope["wizardGrant"],1)
+            self.assertNotIn("proof",envelope)
+            result = dict(op="result",status="created")
+            await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
+                                    chunk=json.dumps(result), last=True))
+            self.assertEqual(await client.receive_json(timeout=2), result)
+            self.assertEqual((await client.receive(timeout=2)).type, aiohttp.WSMsgType.CLOSE)
+        self.assertTrue((await gm.receive_json(timeout=2))["close"])
+        await self.rejected_grant(grant)
+        await gm.close()
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3"})
+        await self.rejected_grant(grant)
+
+    async def test_signed_wizard_exact_payload_and_disconnect(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3"})
+        body = json.dumps(dict(op="wizard", draft=mechanics_fixture()))
+        for sent in (body+" ", '{"op":"list"}'):
+            async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+                await client.send_json(self.signed(body if sent.startswith(body) else sent))
+                self.assertEqual((await client.receive_json(timeout=2))["op"],"ready")
+                await client.send_str(sent)
+                self.assertEqual((await client.receive_json(timeout=2))["status"],"failed")
+            self.assertTrue((await gm.receive_json(timeout=2))["close"])
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(self.signed(body))
+            self.assertEqual((await client.receive_json(timeout=2))["op"],"ready")
+            await client.send_str(body)
+            self.assertEqual((await gm.receive_json(timeout=2))["wizardGrant"],1)
+            await gm.close()
+            self.assertEqual((await client.receive(timeout=2)).data,1008)
 
     async def test_wizard_version_negotiation(self):
         gm = await self.roster()

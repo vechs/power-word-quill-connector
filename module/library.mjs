@@ -1530,3 +1530,39 @@ export class Library {
     }
   }
 }
+
+// A connected full GM may receive a signed proposal without a desktop reader.
+// Keep this path separate from Library.handle: no list, read, publish or sync.
+export class WizardReview {
+  constructor(socket) {
+    this.socket = socket;
+    this.user = game.user;
+    this.world = game.world;
+  }
+
+  close() {
+    this.controller?.abort();
+    this.controller = this.session = undefined;
+  }
+
+  async handle({ session, request, close, wizard }) {
+    if (close) {
+      if (session === this.session) this.close();
+      return;
+    }
+    const current = () => this.socket.readyState === WebSocket.OPEN && fullGM() &&
+      this.user === game.user && this.world === game.world && game.system?.id === "pf2e";
+    if (!current() || !session || this.session || wizard !== 1 || request?.op !== "wizard") {
+      return this.socket.close();
+    }
+    this.session = session;
+    this.controller = new AbortController();
+    const { signal } = this.controller;
+    const active = () => !signal.aborted && current();
+    const response = await createWizard(request, active, signal, review, escape);
+    if (active()) {
+      this.socket.send(JSON.stringify({ library:2, wizardGrant:1, session,
+        chunk:JSON.stringify(response), last:true }));
+    } else if (!signal.aborted) this.socket.close();
+  }
+}
