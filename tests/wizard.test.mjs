@@ -347,3 +347,46 @@ test("each wizard directory has its own PWQ Exports root and existing folders re
   assert.equal(writes[1].data.folder, root.id);
   assert.equal(root.color, "#112233");
 });
+
+test("inert reviewed attribution follows new items, actors and encounter journals", async () => {
+  const source = {id:"a".repeat(64), system:"pf2e", revision:"test", publication:"Synthetic",
+    license:"ORC", export:true, ai:false, notice:"Synthetic notice <b> [[roll]] @UUID[link]"};
+  for (const draft of [item, monster, encounter]) {
+    const {controls, writes, send} = setup();
+    const pending = send({...draft, attribution:[source]});
+    assert.match(controls[0].options.content, /Synthetic notice/);
+    controls[0].choose("publish");
+    assert.equal((await pending).status,"created");
+    const {data} = writes[0];
+    assert.deepEqual(data.flags["power-word-quill-connector"].gameSources,[source]);
+    const text = draft === encounter ? data.pages[0].text.content :
+      draft === item ? data.system.description.value : data.system.details.privateNotes;
+    assert.match(text,/Synthetic notice/);
+    assert.doesNotMatch(text,/<b>|\[\[|@UUID/);
+  }
+  const {send, writes} = setup();
+  assert.equal((await send({...item,attribution:[{...source,export:false}]})).status,"failed");
+  assert.deepEqual(writes,[]);
+});
+
+test("large shared notices are bound to the exact sources and rendered once", async () => {
+  const {createHash} = await import("node:crypto");
+  const body = "Synthetic copyright " + "§".repeat(32000) + " [[1d20]]";
+  const id = createHash("sha256").update(body).digest("hex");
+  const attribution = ["a","b"].map(k => ({id:k.repeat(64),system:"pf2e",revision:"test",
+    publication:"Volume "+k,license:"OGL",notice_id:id,ai:false,export:true}));
+  const {controls,writes,send} = setup();
+  for (const game_notices of [null, {}, {[id]:body+"!"}, {[id]:body, extra:"x"}]) {
+    assert.equal((await send({...item,attribution,game_notices})).status,"failed");
+  }
+  assert.equal((await send({...item,attribution})).status,"failed");
+  assert.equal(controls.length,0);
+  const pending = send({...item,attribution,game_notices:{[id]:body}});
+  for (let i=0; !controls.length && i<50; i++) await new Promise(resolve => setTimeout(resolve,2));
+  controls[0].choose("publish");
+  assert.equal((await pending).status,"created");
+  const {data} = writes[0];
+  assert.equal(data.flags["power-word-quill-connector"].gameNotices[id],body);
+  assert.equal(data.system.description.value.split("Synthetic copyright").length,2);
+  assert.doesNotMatch(data.system.description.value,/\[\[/);
+});

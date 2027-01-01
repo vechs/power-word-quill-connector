@@ -473,6 +473,50 @@ def valid_wizard(request, artwork_origin=None):
     if (type(d) is not dict or d.get("system") != "pf2e" or not text(d.get("name")) or
             not text(d.get("description"), True, links=True)):
         return False
+    registry = d.get("game_notices", {})
+    if "game_notices" in d and (type(registry) is not dict or not registry or
+                                len(registry) > 32 or "attribution" not in d):
+        return False
+    try:
+        if len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()) > (196608 if registry else 32768):
+            return False
+        for key, body in registry.items():
+            if (type(body) is not str or not body.strip() or len(body.encode()) > 131072
+                    or hashlib.sha256(body.encode()).hexdigest() != key):
+                return False
+    except (UnicodeError, TypeError, ValueError):
+        return False
+    if "attribution" in d:
+        rows = d["attribution"]
+        fields = {"id","system","revision","publication","license","notice","ai","export"}
+        if type(rows) is not list or not 1 <= len(rows) <= 32:
+            return False
+        used = set()
+        for entry in rows:
+            if type(entry) is not dict:
+                return False
+            linked = "notice_id" in entry
+            if linked:
+                key = entry["notice_id"]
+                if type(key) is not str or key not in registry:
+                    return False
+                used.add(key)
+            elif type(entry.get("notice")) is not str or not entry["notice"].strip() or len(entry["notice"]) > 21000:
+                return False
+            if (not shape(entry, (fields - {"notice"}) | {"notice_id"} if linked else fields) or entry["export"] is not True or
+                    type(entry["ai"]) is not bool or entry["system"] != "pf2e" or
+                    entry["license"] not in ("ORC","OGL") or entry["license"] != rows[0]["license"] or
+                    type(entry["id"]) is not str or not HEX.fullmatch(entry["id"]) or
+                    any(type(entry[key]) is not str or not entry[key].strip() or len(entry[key]) > limit
+                        for key, limit in (("revision",100),("publication",160)))):
+                return False
+        try:
+            if (used != registry.keys() or len({r["id"] for r in rows}) != len(rows) or
+                    len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) > 24000):
+                return False
+        except UnicodeError:
+            return False
+        d = {key: value for key,value in d.items() if key not in {"attribution", "game_notices"}}
     if "artwork" in d:
         art = d["artwork"]
         if (d.get("kind") not in ("monster", "item") or not artwork_origin or
@@ -1217,6 +1261,8 @@ class Library:
                     # Verify the exact frame once at dispatch. The GM may finish
                     # reviewing after grant expiry, but no second submission is valid.
                     if (requested or not self.gm or not current() or not valid_wizard(request, artwork_origin if grant else None) or
+                            ("game_notices" in request["draft"] and
+                             "wizard_notices" not in (capabilities or {}).get("features", [])) or
                             (grant and (time.time() >= grant["expires"] or
                                         hashlib.sha256(frame.data.encode()).hexdigest() != grant["digest"]))):
                         await ws.send_json({"op": "result", "status": "failed"})
@@ -1324,6 +1370,7 @@ class WorldSession:
         self.gm = None
         self.connector = None
         self.artwork = False
+        self.notices = False
         self.wizard = None
         self.spent = {}
         self.recorder = None
@@ -1339,6 +1386,8 @@ class WorldSession:
     def capabilities(self):
         live = self.connector if self.gm and not self.gm.closed else None
         features = ["export_folders", "encounter_set", "strike_range"] if live else []
+        if live and self.notices:
+            features.append("wizard_notices")
         if live and self.wizard:
             features.append("wizard_grant")
             if self.artwork:
@@ -1475,17 +1524,21 @@ class WorldSession:
                         if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
                             self.snapshots.revoke(grant.world, grant.user)
                 await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1,
-                                    "wizard": 1, "wizardGrant": bool(self.cfg.wizard_secret),
+                                    "wizard": 1, "wizardNotices": 1, "wizardGrant": bool(self.cfg.wizard_secret),
                                     **({"wizardArtwork": 1} if self.cfg.wizard_secret else {})})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
-                    if type(packet) is dict and set(packet) - {"wizardArtwork"} == {"wizard", "connector"}:
+                    if type(packet) is dict and set(packet) - {"wizardArtwork","wizardNotices"} == {"wizard", "connector"}:
                         if (self.connector is not None or type(packet["wizard"]) is not int or
                                 packet["wizard"] != 1 or type(packet["connector"]) is not str or
                                 not CONNECTOR_VERSION.fullmatch(packet["connector"])):
                             raise ValueError()
+                        if "wizardNotices" in packet:
+                            if type(packet["wizardNotices"]) is not int or packet["wizardNotices"] != 1:
+                                raise ValueError()
+                            self.notices = True
                         if "wizardArtwork" in packet:
                             if (not self.cfg.wizard_secret or type(packet["wizardArtwork"]) is not int or
                                     packet["wizardArtwork"] != 1):
@@ -1530,6 +1583,7 @@ class WorldSession:
                     invalid.append(self.wizard.detach())
                 self.gm = self.connector = self.wizard = None
                 self.artwork = False
+                self.notices = False
                 self.recorder = None
                 await self.replace_roster({})
             else:
@@ -1866,7 +1920,7 @@ class Relay:
         wizard = request.path == "/v2/browser-wizard"
         choices = request.path == "/v2/browser-choices"
         # A full compendium UUID can exceed the 256-byte authentication cap.
-        limit = 32768 if wizard else 512 if request.path == "/v2/browser-library" else 256
+        limit = 196609 if wizard else 512 if request.path == "/v2/browser-library" else 256
         ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=limit, timeout=2)
         try:
             self.pending += 1

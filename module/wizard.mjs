@@ -531,6 +531,38 @@ function referencesCurrent(d, selection) {
     game.actors.get(id) === actor && actor.id === id && actor.name === name && candidate(actor, d.creatures[i].level));
 }
 
+// Server-selected notices are inert data. Never interpolate a licence into
+// a UUID reference, inline roll or HTML attribute.
+async function verifyNotices(bundle, rows) {
+  if (!bundle || Array.isArray(bundle) || typeof bundle !== "object" ||
+      !Array.isArray(rows) || !globalThis.crypto?.subtle) return false;
+  const used = new Set(rows.filter(r => r && Object.hasOwn(r,"notice_id")).map(r => r.notice_id));
+  if (!used.size || used.size !== Object.keys(bundle).length) return false;
+  for (const [id, text] of Object.entries(bundle)) {
+    if (!used.has(id) || typeof text !== "string" || !text.trim()) return false;
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.length > 131072) return false;
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    if (Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("") !== id) return false;
+  }
+  return true;
+}
+
+function reviewedSources(rows, bundle) {
+  const keys = ["id","system","revision","publication","license","notice","ai","export"];
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= 32 &&
+    rows.every(row => exact(row,row?.notice_id ? keys.map(k => k === "notice" ? "notice_id" : k) : keys) && typeof row.id === "string" && /^[a-f0-9]{64}$/.test(row.id) &&
+      row.system === "pf2e" && typeof row.revision === "string" && row.revision.length > 0 &&
+      row.revision.length <= 100 && typeof row.publication === "string" &&
+      row.publication.trim() && row.publication.length <= 320 &&
+      typeof row.ai === "boolean" && row.export === true &&
+      row.license === rows[0].license && ["ORC","OGL"].includes(row.license) &&
+      (row.notice_id ? typeof row.notice_id === "string" && !!bundle && Object.hasOwn(bundle,row.notice_id) :
+        typeof row.notice === "string" && row.notice.trim() && row.notice.length <= 21000)) &&
+    new Set(rows.map(r => r.id)).size === rows.length &&
+    new TextEncoder().encode(JSON.stringify(rows)).length <= 24000;
+}
+
 export async function createWizard(request, active, signal, review, escape, artworkOrigin) {
   const result = status => ({ op: "result", status });
   const { user, world, system } = game;
@@ -539,6 +571,18 @@ export async function createWizard(request, active, signal, review, escape, artw
   if (!current()) return result("conflict");
   if (!exact(request, ["op", "draft"]) || request.op !== "wizard" || !request.draft) return result("failed");
   const d = structuredClone(request.draft);
+  const notices = d.attribution;
+  const registry = d.game_notices;
+  if (new TextEncoder().encode(JSON.stringify(request)).length > (registry ? 196608 : 32768)) return result("failed");
+  if (Object.hasOwn(d,"game_notices")) {
+    if (!await verifyNotices(registry, notices)) return result("failed");
+    if (!current() || signal?.aborted) return result("conflict");
+    delete d.game_notices;
+  }
+  if (Object.hasOwn(d,"attribution")) {
+    if (!reviewedSources(notices,registry)) return result("failed");
+    delete d.attribution;
+  }
   const artwork = d.artwork;
   if (Object.hasOwn(d,"artwork")) {
     if (!["monster","item"].includes(d.kind) || !validArtwork(artwork, artworkOrigin)) return result("failed");
@@ -586,6 +630,17 @@ export async function createWizard(request, active, signal, review, escape, artw
   const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
+  if (notices) {
+    data.flags = {"power-word-quill-connector":{gameSources:notices,...(registry ? {gameNotices:registry} : {})}};
+    const credit = [...notices.map(s => s.publication + " · " + s.license + (s.notice ? "\n" + s.notice : "")),
+      ...Object.values(registry ?? {})].join("\n\n");
+    preview.text += "\n\nGame content\n" + credit;
+    const html = "<hr><p>" + escape(credit).replaceAll("@","&#64;").replaceAll("[","&#91;")
+      .replaceAll("\n","<br>") + "</p>";
+    if (encounter) data.pages[0].text.content += html;
+    else if (type === "Actor") data.system.details.privateNotes += html;
+    else data.system.description.value += html;
+  }
   if (lookup) {
     const notes = [...lookup.notes(), ...sources.lines];
     if (notes.length) preview.text = ["Foundry references", ...notes, "", preview.text].join("\n");
@@ -616,8 +671,8 @@ export async function createWizard(request, active, signal, review, escape, artw
       preview.text = "Use matching artwork from " + artMatch.label + ".\n" + preview.text;
     }
   }
-  const ring = type === "Actor" && (image || (data.img && !data.prototypeToken)) ? tokenizer() : undefined;
-  if (ring && !image) preview.text = "Create a token ring with " + ring.label + ".\n" + preview.text;
+  const ring = type === "Actor" && image ? tokenizer() : undefined;
+  // Never re-encode publisher artwork into the public uploads directory.
   const confirm = !image ? options => review(preview, null, audience, signal, proposal.label, options) : async options => {
     const previewURL = URL.createObjectURL(image);
     const text = "Save the portrait to Foundry’s public data directory" +

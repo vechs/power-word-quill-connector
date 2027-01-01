@@ -437,7 +437,7 @@ class Session(RelayFixture):
 
     async def test_signed_wizard_artwork_requires_matching_origin_and_capability(self):
         gm = await self.roster()
-        await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1})
+        await gm.send_json({"wizard":1, "connector":"1.2.3","wizardArtwork":1,"wizardNotices":1})
         path = "/games/api/v1/wizard/artwork/" + "a" * 64
         command = {"op":"wizard", "draft":dict(mechanics_fixture(), artwork={"url":PORTAL + path, "sha256":"b"*64})}
         payload = json.dumps(command, separators=(",",":"))
@@ -449,9 +449,30 @@ class Session(RelayFixture):
             await client.send_json(self.signed(payload))
             ready = await client.receive_json(timeout=2)
             self.assertIn("wizard_artwork",ready["features"])
+            self.assertIn("wizard_notices",ready["features"])
             await client.send_str(payload)
             envelope = await gm.receive_json(timeout=2)
             self.assertEqual(envelope["artworkOrigin"],PORTAL)
+            self.assertEqual(envelope["request"],command)
+            await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
+                                    chunk=json.dumps(dict(op="result",status="created")), last=True))
+            self.assertEqual((await client.receive_json(timeout=2))["status"],"created")
+
+    async def test_signed_wizard_large_shared_notice(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1,"connector":"1.2.3","wizardNotices":1})
+        text = "Synthetic OGL " + "§" * 32500
+        notice_id = sha256(text.encode()).hexdigest()
+        source = dict(id="a"*64, system="pf2e", revision="test", publication="Synthetic",
+                      license="OGL", export=True, ai=False, notice_id=notice_id)
+        draft = dict(mechanics_fixture(), attribution=[source], game_notices={notice_id:text})
+        command = dict(op="wizard",draft=draft)
+        payload = json.dumps(command, ensure_ascii=False, separators=(",",":"))
+        async with self.client.ws_connect("/v2/browser-wizard",origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            self.assertIn("wizard_notices",(await client.receive_json(timeout=2))["features"])
+            await client.send_str(payload)
+            envelope=await gm.receive_json(timeout=2)
             self.assertEqual(envelope["request"],command)
             await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
                                     chunk=json.dumps(dict(op="result",status="created")), last=True))
@@ -576,6 +597,28 @@ class Session(RelayFixture):
                 if command["op"] == "wizard":
                     packet = await gm.receive_json(timeout=2)
                 self.assertTrue(packet["close"])
+
+    def test_wizard_content_rights(self):
+        source = dict(id="a"*64, system="pf2e", revision="test", publication="Synthetic",
+                      license="ORC", export=True, ai=False, notice="Synthetic attribution")
+        def valid(rows):
+            return valid_wizard({"op":"wizard","draft":dict(mechanics_fixture(),attribution=rows)})
+        self.assertTrue(valid([source]))
+        text = "Synthetic § " * 5000
+        key = sha256(text.encode()).hexdigest()
+        linked = dict(source, license="OGL", notice_id=key)
+        del linked["notice"]
+        draft = dict(mechanics_fixture(), attribution=[linked], game_notices={key:text})
+        def check(**changes):
+            return valid_wizard({"op":"wizard","draft":dict(draft,**changes)})
+        self.assertTrue(check())
+        self.assertFalse(valid([linked]))
+        self.assertFalse(check(game_notices={key:text+"!"}))
+        self.assertFalse(check(game_notices={key:text,sha256(b"x").hexdigest():"x"}))
+        self.assertFalse(check(attribution=[source, linked]))
+        for rows in ([], [source,source], [dict(source,export=False)], [dict(source,license="unknown")],
+                     [dict(source,notice="x"*21001)], [dict(source,script="forbidden")]):
+            self.assertFalse(valid(rows))
 
     def test_wizard_references_only_in_descriptions(self):
         example = mechanics_fixture()

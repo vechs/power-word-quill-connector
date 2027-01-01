@@ -511,6 +511,9 @@ test("scene preview is GM-only, explicit and rechecks access after rendering", a
   assert.equal((await player.run(request, 1, { layout: 1 })).doc.map, undefined);
   const { run, scene } = fixture(gm);
   scene.createThumbnail = render;
+  scene.tiles = [{texture:{src:"modules/example/paid.webp"}}];
+  assert.equal((await run(request, 1, {layout:1})).doc.map, undefined);
+  scene.tiles = [];
   assert.equal((await run(request)).doc.map, undefined);
   await run({ op: "list" }, 1, { layout: 1 });
   assert.equal(renders, 0);

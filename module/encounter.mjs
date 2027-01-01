@@ -123,7 +123,7 @@ export async function createEncounter(d, data, selection, allowed, referencesCur
     const ready = () => current() && currentFolder(library, "JournalEntry") && currentFolder(maps, "Scene");
     if (!maps || !ready() || occupied()) return "conflict";
     const content = data.pages[0].text.content;
-    const flags = { [MODULE]:{ encounterKey:key } };
+    const flags = { [MODULE]:{ ...data.flags?.[MODULE], encounterKey:key } };
     const roster = enhancedEncounter() && enhancedRoster(d, selection);
     if (roster) {
       flags[MEJ] = { pagetype:"encounter" };
