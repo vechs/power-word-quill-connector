@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fixture, gm } from "./library-fixture.mjs";
+import { fixture, gm, encounterWorld } from "./library-fixture.mjs";
 
 const base = { name: "Tide & sand", description: "Cliffs & tides.\nBeware.", system: "pf2e" };
 const item = { ...base, kind: "item", level: 1, price_gp: 5, rarity: "rare", bulk: "L" };
@@ -12,7 +12,8 @@ const encounter = { ...base, kind: "encounter", party_level: 2, party_size: 4,
 function setup(user = gm) {
   const f = fixture(user);
   f.game.system = { id: "pf2e" };
-  for (const type of ["Actor", "Item", "JournalEntry"]) {
+  encounterWorld(f);
+  for (const type of ["Actor", "Item"]) {
     foundry.documents[type] = { implementation: { async create(data) {
       f.writes.push({ type, data });
       return data;
@@ -32,7 +33,7 @@ test("wizard dispatches the reviewed private document and preserves PF2e data", 
     assert.equal(dialog.options.buttons.find(button => button.default).action, "reject");
     dialog.choose("publish");
     assert.deepEqual(await pending, { op: "result", status: "created" });
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, draft === encounter ? 3 : 1);
     const [{ type, data }] = writes;
     assert.deepEqual(data.ownership, { default: 0 });
     if (draft === item) {
@@ -204,8 +205,7 @@ test("linked encounter staging checks exact private world NPCs on both reviews, 
       if (action !== "lost GM") assert.equal(result.status, action === "reject" ? "rejected" : "conflict");
     } else {
       assert.equal(result.status, "created");
-      assert.equal(writes.length, 1);
-      assert.equal(writes[0].type, "JournalEntry");
+      assert.deepEqual(writes.map(w => w.type), ["JournalEntry","Scene","Combat"]);
       assert.match(writes[0].data.pages[0].text.content, /@UUID\[Actor.two\].*@UUID\[Actor.three\]/);
     }
   }
@@ -325,4 +325,25 @@ test("only a live PF2e GM can request world item families, including actor inven
     game.system.id = "dnd5e";
     assert.deepEqual(await list({ pf2eKinds:1 }), []);
   }
+});
+
+test("each wizard directory has its own PWQ Exports root and existing folders retain their colour", async () => {
+  const { game, controls, writes, send } = setup();
+  const create = foundry.documents.Folder.implementation.create;
+  const root = await create({name:"PWQ Exports",type:"Actor",color:"#112233"});
+  await create({name:"PWQ Exports",type:"Item",color:"#abcabc",folder:"nested"});
+  await create({name:"PWQ Exports",type:"Item",color:"#abcabc",pack:"items"});
+  for (const d of [item, monster]) {
+    const pending = send(d);
+    controls.at(-1).choose("publish");
+    assert.equal((await pending).status, "created");
+  }
+  const itemFolder = game.folders.get(writes[0].data.folder);
+  assert.equal(game.folders.length, 4);
+  assert.equal(itemFolder.type, "Item");
+  assert.equal(itemFolder.name, "PWQ Exports");
+  assert.equal(itemFolder.folder, null);
+  assert.equal(itemFolder.color, "#281925");
+  assert.equal(writes[1].data.folder, root.id);
+  assert.equal(root.color, "#112233");
 });

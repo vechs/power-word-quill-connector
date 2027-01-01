@@ -1,4 +1,6 @@
-import { placementOptions, stageEncounter, notifyStage } from "./staging.mjs";
+import { currentFolder, exportFolder, inFolder } from "./exports.mjs";
+import { createEncounter, privateDocument } from "./encounter.mjs";
+import { placementOptions } from "./staging.mjs";
 // This module projects a closed schema. Never spread a proposal into a Document.
 const exact = (obj, fields, optional = []) => obj && typeof obj === "object" && !Array.isArray(obj) &&
   Object.keys(obj).every(key => fields.includes(key) || optional.includes(key)) &&
@@ -408,7 +410,7 @@ function documentFor(d, escape, labels) {
   // A roster contains names, not authoritative actor IDs. Do not resolve them
   // by name, spawn tokens, alter initiative or activate a combat.
   return {
-    type: "JournalEntry", label: "PF2e encounter journal", data: { name, ownership,
+    type: "JournalEntry", label: "PF2e encounter", data: { name, ownership,
       pages: [{ name, type: "text", text: {
         format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML,
         content: html(d.description) + html(summary(d, labels).join("\n"))
@@ -461,7 +463,7 @@ function localOptions(d, escape) {
   return {
     content: `<details><summary>Stage linked encounter</summary>
       <p>Optional. Select a world NPC for every group, or leave all blank.
-      Create approves only the private journal.</p>
+      Create approves a private journal, a new inactive scene and an unstarted encounter.</p>
       ${choices.map((rows,i) => `<label>${escape(d.creatures[i].name)} · Level ${d.creatures[i].level}
         <select name="npc${i}"><option value="">No link</option>
         ${Array.from(rows, ([id, row]) => `<option value="${id}">${escape(row.name)} · ${id}</option>`).join("")}
@@ -524,27 +526,30 @@ export async function createWizard(request, active, signal, review, escape) {
   const proposal = documentFor(d, escape, labels);
   const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d, labels), "", d.description].join("\n") };
-  const selection = await review(preview, null, "Game masters only", signal, proposal.label, localOptions(d, escape));
+  const encounter = d.kind === "encounter";
+  if (encounter) preview.text = "Create a private journal and matching blank 40 × 40 square scene, " +
+    "hidden from navigation. Link a new inactive, unstarted Combat named PWQ Encounter to that scene. " +
+    "The current scene and active combat stay unchanged.\n\n" + preview.text;
+  const audience = encounter ? "Game masters only for scene and journal. The combat tracker may show PWQ Encounter." : "Game masters only";
+  const selection = await review(preview, null, audience, signal, proposal.label, localOptions(d, escape));
   if (!selection) return result("rejected");
   if (!current()) return result("conflict");
   if (selection !== true) {
     if (!customise(d, proposal, preview, selection, escape)) return result("failed");
     if (!referencesCurrent(d, selection)) return result("conflict");
-    if (!await review(preview, null, "Game masters only", signal, proposal.label)) return result("rejected");
+    if (!await review(preview, null, audience, signal, proposal.label)) return result("rejected");
     if (!current() || !referencesCurrent(d, selection)) return result("conflict");
   }
+  const allowed = () => current() && referencesCurrent(d, selection);
+  if (encounter) return result(await createEncounter(d, data, selection, allowed,
+    () => referencesCurrent(d, selection), escape));
+  const folder = await exportFolder(type, allowed);
+  if (!folder || !allowed() || !currentFolder(folder, type)) return result("conflict");
+  data.folder = folder.id;
   const created = await foundry.documents[type].implementation.create(data);
   if (!created) return result("failed");
-  if (!current() || created.name !== preview.name ||
-      created.ownership?.default !== CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE ||
-      Object.entries(created.ownership).some(([id, level]) => level > 0 && !game.users.get(id)?.isGM)) {
+  if (!current() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");
-  }
-  if (selection.stage) {
-    // A new, independent GM action. Close the relay request immediately and
-    // never let token placement affect the journal creation receipt.
-    void stageEncounter(d, selection, created, () => referencesCurrent(d, selection), escape)
-      .then(notifyStage);
   }
   return result("created");
 }

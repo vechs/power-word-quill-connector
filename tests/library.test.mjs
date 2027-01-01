@@ -964,3 +964,53 @@ test("Monk’s shop and encounter project only inert, explicitly visible GM desc
     }
   }
 });
+
+test("PWQ Exports keeps new pages together while managed edits respect moved journals", async () => {
+  const { game, openReview, writes } = fixture(gm);
+  const publish = async request => {
+    const { dialog, result } = await openReview(request);
+    if (!request.uuid) assert.match(dialog.options.content, /PWQ Exports/);
+    dialog.choose("publish");
+    return result;
+  };
+  const original = await publish(draft);
+  const root = game.folders[0], journal = game.journal.at(-1);
+  assert.equal(original.op, "published");
+  assert.equal(root.name, "PWQ Exports");
+  assert.equal(root.type, "JournalEntry");
+  assert.equal(root.color, "#281925");
+  assert.equal(journal.folder, root);
+  root.color = "#112233";
+  journal.folder = null;
+  const result = await publish({ ...draft, uuid:original.uuid, revision:original.revision, name:"Moved" });
+  assert.equal(result.op, "published");
+  assert.equal(journal.folder, null);
+  assert.equal((await publish({ ...draft, name:"Another" })).op, "published");
+  assert.equal(writes.length, 3);
+  assert.notEqual(game.journal.at(-1), journal);
+  assert.equal(game.journal.at(-1).folder, root);
+  assert.equal(game.folders.length, 1);
+  assert.equal(root.color, "#112233");
+});
+
+test("ambiguous or stale root folder receipts never publish a handout", async () => {
+  for (const variant of ["ambiguous", "demote", "move", "wrong type"]) {
+    const { game, openReview, writes } = fixture(gm);
+    const api = foundry.documents.Folder.implementation, create = api.create;
+    if (variant === "ambiguous") {
+      for (let n = 0; n < 2; n++) await create({name:"PWQ Exports",type:"JournalEntry"});
+    } else {
+      api.create = async data => {
+        const f = await create(data);
+        if (variant === "demote") game.users.activeGM = null;
+        if (variant === "move") f.folder = "parent";
+        if (variant === "wrong type") f.type = "Actor";
+        return f;
+      };
+    }
+    const { dialog, result } = await openReview(draft);
+    dialog.choose("publish");
+    assert.notEqual((await result)?.op, "published");
+    assert.equal(writes.length, 0);
+  }
+});

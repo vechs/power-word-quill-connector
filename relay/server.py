@@ -1106,7 +1106,7 @@ class Library:
             # Newer replies and older-module errors alike disclose only a status.
             status = "failed"
             if (type(data) is dict and set(data) == {"op", "status"} and data["op"] == "result" and
-                    data["status"] in ("created", "rejected", "conflict")):
+                    data["status"] in ("created", "rejected", "conflict", "partial")):
                 status = data["status"]
             if self.current():
                 await asyncio.wait_for(reader.send_json({"op": "result", "status": status}), 3)

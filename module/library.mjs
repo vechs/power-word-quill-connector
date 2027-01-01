@@ -1,3 +1,4 @@
+import { EXPORTS, currentFolder, exportFolder, inFolder } from "./exports.mjs";
 // Opt-in requests run on the paired user's Foundry client. A GM's projection
 // and journal review never transit a player's socket or the chat feed.
 import { createWizard, FREE_ACTION, REACTION } from "./wizard.mjs";
@@ -1055,7 +1056,8 @@ function review(request, previous, recipients, signal, creation, options) {
       position: { width: previous ? 820 : 560 },
       content: `<p>${previous ? "Replace this handout" : "Create a new " + (creation ?? "handout")} in ${escape(game.world.id)}?</p>
         ${previous && previous.audience !== recipients ? "<p><strong>Visibility will change.</strong> Check who will have access.</p>" : ""}
-        <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
+        ${!previous ? "<p>Destination · " + EXPORTS + " (create missing root folders)</p>" : ""}
+      <hr><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:1rem">
           ${previous ? reviewPanel("In Foundry", previous.name, previous.text, previous.audience) : ""}
           ${reviewPanel("Proposed " + (creation ?? "handout"), request.name, request.text, recipients)}
         </div>
@@ -1137,7 +1139,13 @@ async function publish(request, active, signal) {
     }
     result = await page.update(data);
   } else {
-    const entry = Array.from(game.journal).find(e => permitted(e, true) && handouts(e) && e.canUserModify(game.user, "update"));
+    const { world, user } = game;
+    const allowed = () => active() && fullGM() && game.user === user && game.world === world &&
+      names === audienceText(audience, recipients());
+    const folder = await exportFolder("JournalEntry", allowed);
+    if (!folder || !allowed() || !currentFolder(folder, "JournalEntry")) return fail("conflict");
+    const entry = Array.from(game.journal).find(e => inFolder(e, folder) &&
+      permitted(e, true) && handouts(e) && e.canUserModify(game.user, "update"));
     const page = { type: "text", ...data, flags };
     if (entry) {
       const existing = new Set(entry.pages.map(p => p.id));
@@ -1146,11 +1154,12 @@ async function publish(request, active, signal) {
       [result] = added;
     } else {
       const created = await foundry.documents.JournalEntry.create({
-        name: "Power Word Quill", ownership: { default: OBSERVER }, flags, pages: [page]
+        name: "Power Word Quill", folder:folder.id, ownership: { default: OBSERVER }, flags, pages: [page]
       });
       if (created?.pages?.contents?.length !== 1) return fail("conflict");
       [result] = created.pages.contents;
     }
+    if (!allowed() || !currentFolder(folder, "JournalEntry") || !inFolder(result?.parent, folder)) return fail("conflict");
   }
   // A hook or another GM can edit or remove the page as Foundry completes a
   // write. Never establish an update link to a different document, audience

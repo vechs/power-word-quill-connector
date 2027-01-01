@@ -428,7 +428,10 @@ class Session(RelayFixture):
         draft = {"kind": "item", "name": "Shell", "description": "A magic shell. " * 32, "system": "pf2e",
                  "level": 1, "price_gp": 0, "rarity": "rare", "bulk": "L"}
         request = {"op": "wizard", "draft": draft}
-        for command in [{"op": "list"}, request, {"op": "wizard", "draft": mechanics_fixture()}]:
+        encounter = {"op": "wizard", "draft": {"system": "pf2e", "kind": "encounter",
+                     "name": "Pier", "description": "", "party_level": 3, "party_size": 4,
+                     "creatures": [{"name": "Sentry", "level": 3, "count": 2}]}}
+        for command in [{"op": "list"}, request, {"op": "wizard", "draft": mechanics_fixture()}, encounter]:
             async with self.client.ws_connect(route, origin=PORTAL) as client:
                 await client.send_json(auth)
                 self.assertEqual(await client.receive_json(timeout=2), {"op": "ready"})
@@ -438,7 +441,7 @@ class Session(RelayFixture):
                 if command["op"] == "wizard":
                     self.assertEqual(packet["wizard"], 1)
                     self.assertEqual(packet["request"], command)
-                    response = {"op": "result", "status": "created"}
+                    response = {"op": "result", "status": "partial" if command == encounter else "created"}
                     await gm.send_json({"library": 2, "session": packet["session"], "invalidate": True})
                     await gm.send_json({"library": 2, "session": packet["session"],
                                         "chunk": json.dumps(response), "last": True})
