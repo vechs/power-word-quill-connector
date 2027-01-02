@@ -515,3 +515,5 @@ requires distinct keys. Restart the relay after changing credentials.
 
 Run `python relay/server.py config.yaml --check-config` to validate locally or
 `--print-config` for counts without paths, world names or credentials.
+
+A separate [link syntax service](link-check/README.md) can check text on request through the PWQ Server plugin registry.
