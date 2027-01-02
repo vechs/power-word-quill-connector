@@ -2,7 +2,7 @@
   "id": "power-word-quill-connector",
   "title": "PW: Quill (Connector)",
   "description": "Forward public chat, rolls and supported encounter markers to Power Word Quill. Optionally browse permitted world documents and review GM handouts.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "url": "https://github.com/vechs/power-word-quill-connector",
   "manifest": "https://github.com/vechs/power-word-quill-connector/releases/latest/download/module.json",
   "compatibility": {"minimum": "14", "verified": "14", "maximum": "14"},
