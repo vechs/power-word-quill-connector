@@ -169,6 +169,19 @@ export async function resolveItems(d, attacks, lookup, template, validRule) {
       entry.items.push(item);
     }
   }
+  if (d.template_origin) {
+    const spells = Array.from(sources.spells.values()).flatMap(entry => entry.items);
+    const snapshots = new Set(Array.from(casters?.values() ?? []).flatMap(entry => [...entry.shared.values()]));
+    const restored = spells.filter(item => snapshots.has(item)).length;
+    if (restored) sources.lines.push("Original spell snapshots · " + restored +
+      " · Uses the NPC’s own text and heightening, even if standalone spells differ.");
+    if (spells.length > restored) sources.lines.push("Standalone spell matches · " + (spells.length - restored) +
+      " · Check their ranks and heightening against the original NPC.");
+    for (const part of d.items ?? []) {
+      if (!sources.matched.has(part)) sources.lines.push("Generic equipment · " + part.name +
+        " · No matching item. Check the type and any embedded spell before creating.");
+    }
+  }
   return sources;
 }
 

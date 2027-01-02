@@ -31,7 +31,7 @@ function setup() {
   const written=[],reviews=[];
   foundry.documents.Actor={implementation:{async create(data){written.push(data);return data;}}};
   const send=async (review=()=>true)=> (await createWizard({op:"wizard",draft},()=>true,
-    new AbortController().signal,p=>{reviews.push(p.text);return review();},s=>s)).status;
+    new AbortController().signal,(p,_old,_audience,_signal,_label,options)=>{reviews.push(p.text);return review(options);},s=>s)).status;
   return {send,draft,pack,doc,written,reviews,actor};
 }
 
@@ -107,4 +107,16 @@ test("system token decorations survive except when artwork is explicitly replace
   restoreToken(replacement,actor,{actor},false);
   assert.equal(replacement.prototypeToken.ring,undefined);
   assert.equal(replacement.prototypeToken.texture.src,"new.webp");
+});
+
+test("GM can keep original public notes private in the same creation review",async()=>{
+  const {send,written,reviews,actor}=setup();
+  assert.equal(await send(options=>{
+    assert.match(options.content,/Original public notes/);
+    return options.select({noteVisibility:{value:"private"}});
+  }),"created");
+  assert.equal(reviews.length,1);
+  const notes = written[0].system.details;
+  assert.equal(notes.publicNotes,undefined);
+  assert.equal(notes.privateNotes,actor.system.details.publicNotes);
 });

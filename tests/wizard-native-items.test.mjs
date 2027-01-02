@@ -77,7 +77,9 @@ test("one native spell prepared at different ranks keeps its exact snapshot and 
     tradition:{value:"arcane"},spelldc:{dc:19,value:11},slots:{slot1:{max:3,value:3,prepared:[]},slot2:{max:1,value:1,prepared:[]}}}});
   const load = () => resolveItems({spellcasting:[row]}, [], missing, {actor,unchanged:()=>true});
   const entry = casting();
-  const spells = attachSpells(row,entry,await load());
+  const preview = await resolveItems({spellcasting:[row],template_origin:{}}, [], missing, {actor,unchanged:()=>true});
+  assert.match(preview.lines.join(" "),/Original spell snapshots · 2/);
+  const spells = attachSpells(row,entry,preview);
   assert.equal(spells.length,2);
   const [sun,sky] = spells;
   assert.deepEqual(sun.system.heightening,{interval:1});
@@ -127,4 +129,10 @@ test("spontaneous copies at different ranks ignore leftover preparation links", 
   assert.deepEqual(spells.map(s=>s.system.location.heightenedLevel),[1,2]);
   assert.notEqual(spells[0]._id,spells[1]._id);
   assert.deepEqual(entry.system.slots.slot2.prepared,[]);
+});
+
+test("review reports unmatched template equipment before a scroll becomes generic gear",async()=>{
+  const draft={template_origin:{},items:[{name:"Missing scroll"}]};
+  const review=await resolveItems(draft,[],{item:()=>null});
+  assert.match(review.lines.join(" "),/Generic equipment · Missing scroll/);
 });

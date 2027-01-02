@@ -651,10 +651,11 @@ export async function createWizard(request, active, signal, review, escape, artw
   const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
+  const visibilityPrompt = "Original public notes can be shown on the Actor sheet or kept in GM notes.";
   if (template) {
     const extra = labels.custom.map(text => "<p>" + format(text) + "</p>").join("");
     restoreActor(data, d, template, extra);
-    const note = data.system.details.publicNotes ? "Original public notes will be visible on the sheet." :
+    const note = data.system.details.publicNotes ? visibilityPrompt :
       "The wizard description stays in GM notes.";
     preview.text = "Restore native details from " + template.actor.name + " · " + template.pack +
       "\nUse local statistics, selected item details and unedited rich text. " + note + "\n\n" + preview.text;
@@ -716,10 +717,29 @@ export async function createWizard(request, active, signal, review, escape, artw
       URL.revokeObjectURL(previewURL);
     }
   };
-  const selection = await confirm(localOptions(d, escape));
+  const options = localOptions(d, escape);
+  const details = template && data.system.details;
+  let keepPrivate = false;
+  const selection = await confirm(!details?.publicNotes ? options : {
+    content: '<label>Original public notes <select name="noteVisibility">' +
+      '<option value="sheet">Show on Actor sheet</option><option value="private">GM notes only</option>' +
+      '</select></label>' + (options?.content ?? ""),
+    select(fields) {
+      keepPrivate = fields?.noteVisibility?.value === "private";
+      return options?.select(fields) ?? true;
+    }
+  });
   if (!selection) return result("rejected");
   if (!live()) return result("conflict");
+  if (keepPrivate) {
+    details.privateNotes = details.publicNotes + details.privateNotes;
+    delete details.publicNotes;
+  }
   if (selection !== true) {
+    if (keepPrivate || details?.publicNotes) {
+      preview.text = preview.text.replace(visibilityPrompt, keepPrivate ?
+        "Original notes will be visible to GMs only." : "Original public notes will be visible on the sheet.");
+    }
     if (!customise(d, proposal, preview, selection, format)) return result("failed");
     if (!referencesCurrent(d, selection)) return result("conflict");
     if (selection.treasure && lookup) {
