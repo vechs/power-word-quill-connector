@@ -105,3 +105,5 @@ Request identification fields only for Item packs. Test Actor selection after
 Foundry v14 rebuilds the index on preview and again after reconnecting.
 
 Keep link-check/ separate from Foundry and relay archives. Import only the pure wiki syntax checker, never connect to a world or reuse registration or desktop tokens. Test with `node --test tests/link-check.test.mjs`.
+
+Keep the journal walkthrough in docs/journals.md aligned with the PWQ Foundry guide and the synthetic vtt-library fixture. Verify permission descriptions against module/library.mjs. Keep screenshots outside the module package.
