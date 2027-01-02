@@ -456,7 +456,12 @@ def valid_wizard(request, artwork_origin=None, *, rule_profiles=True, template_o
                 ("frequency" not in row or frequency(row["frequency"])) and optional_list(row, "rules", 32, rule))
 
     def skill(row):
-        return (shape(row, {"name", "modifier"}) and text(row["name"]) and integer(row["modifier"], -10, 60))
+        if not shape(row, {"name", "modifier"}, {"kind"}):
+            return False
+        if "kind" in row:
+            return (row["kind"] == "lore" and text(row["name"], limit=160) and
+                    integer(row["modifier"], -10, 200))
+        return text(row["name"]) and integer(row["modifier"], -10, 60)
 
     def special(row):
         return (shape(row, {"name", "modifier", "condition"}) and text(row["name"]) and

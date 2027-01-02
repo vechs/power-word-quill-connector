@@ -402,3 +402,38 @@ test("the PF2e 100-use spell limit is independent of slot capacity", async () =>
     assert.equal(result.status, uses === 100 ? "rejected" : "failed");
   }
 });
+
+test("typed Lore is rollable even with a standard skill namesake and custom skills stay notes", async t => {
+  const {send, controls, writes} = setup();
+  globalThis.CONFIG = {PF2E:{skills:{athletics:{label:"Athletics"}}}};
+  t.after(() => delete globalThis.CONFIG);
+  const lore = {kind:"lore", name:"Athletics", modifier:170};
+  for (const bad of [{kind:null},{kind:"other"},{modifier:201},{name:"x".repeat(161)},{rules:[]}]) {
+    assert.equal((await send({...monster, skills:[{...lore,...bad}]})).status, "failed");
+  }
+  const pending = send({...monster, skills:[lore,{name:"Athletics",modifier:6},{name:"Reef lore",modifier:2}]});
+  assert.match(controls[0].options.content, /Lore · Athletics · 170/);
+  controls[0].choose("publish");
+  assert.equal((await pending).status, "created");
+  const {items,system} = writes[0].data;
+  assert.deepEqual(items.filter(i => i.type === "lore"), [
+    {name:"Athletics",type:"lore",system:{mod:{value:170},proficient:{value:0}}}
+  ]);
+  assert.deepEqual(system.skills,{athletics:{base:6}});
+  assert.match(system.details.privateNotes,/Reef lore/);
+  assert.doesNotMatch(system.details.privateNotes,/170/);
+});
+
+test("missing Lore after creation is an uncertain receipt, never a retry", async () => {
+  const {send,controls} = setup();
+  let writes = 0;
+  foundry.documents.Actor.implementation.create = async data => {
+    writes++;
+    data.items = [];
+    return data;
+  };
+  const pending = send({...monster,skills:[{kind:"lore",name:"Tide Lore",modifier:0}]});
+  controls[0].choose("publish");
+  assert.equal((await pending).status, "partial");
+  assert.equal(writes,1);
+});

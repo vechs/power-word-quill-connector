@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loreItems } from "../module/wizard-native-items.mjs";
 import { resolveItems, embedded, attachSpells, spellReceipt, spellsIntact } from "../module/wizard-items.mjs";
 
 let sequence = 0;
@@ -135,4 +136,22 @@ test("review reports unmatched template equipment before a scroll becomes generi
   const draft={template_origin:{},items:[{name:"Missing scroll"}]};
   const review=await resolveItems(draft,[],{item:()=>null});
   assert.match(review.lines.join(" "),/Generic equipment · Missing scroll/);
+});
+
+test("Lore keeps matched native variants without reviving removed skills or copying private data", () => {
+  const variants = {0:{label:"At sea",options:"at-sea"}};
+  const rules = [{key:"FlatModifier", selector:"port-lore-check", value:2, predicate:["at-sea"]}];
+  const original = source("lore","Port Lore",{mod:{value:7},slug:"port-lore",variants,rules,
+    description:{gm:"Private"},proficient:{value:1}});
+  const template = {actor:{items:[original,source("lore","River Lore",{mod:{value:5}})]}};
+  const skill = {kind:"lore",name:"Port Lore",modifier:11};
+  const [item] = loreItems([skill],template);
+  assert.deepEqual(item,{name:"Port Lore",type:"lore",img:"icon.webp",
+    system:{mod:{value:11},slug:"port-lore",variants,rules,proficient:{value:1}}});
+  assert.notEqual(item.system.rules,rules);
+  assert.deepEqual(loreItems([],template),[]);
+  assert.equal(loreItems([{...skill,name:"Shore Lore"}],template)[0].system.rules,undefined);
+  template.actor.items.push(source("lore","Port Lore",{mod:{value:5}}));
+  assert.equal(loreItems([skill],template)[0].system.variants,undefined);
+  assert.equal(loreItems([{...skill,modifier:7}],template)[0].system.slug,"port-lore");
 });

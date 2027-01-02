@@ -1,5 +1,6 @@
 // Snapshot unadjusted v14 mechanical inputs only. Replace embedded spell IDs
 // with local ordinals before serialisation. No raw flags, links or art.
+import { loreLabel } from "./wizard-native-items.mjs";
 import { ruleProfile } from "./wizard-items.mjs";
 import { identified, enrich } from "./library.mjs";
 function scalar(v) {
@@ -108,6 +109,7 @@ const strings=v=>Array.isArray(v)?v.slice(0,256).map(scalar).filter(s=>typeof s=
 function component(item,ids,include) {
   const {type,system:s}=item;
   const out={...pick(item,"type name"),slot:ids.get(item._id)};
+  if (type==="lore") out.name=scalar(loreLabel(item.name));
   if (type==="spellcastingEntry") {
     Object.assign(out,{mode:scalar(s.prepared?.value),tradition:scalar(s.tradition?.value),
       flexible:!!s.prepared?.flexible,dc:scalar(s.spelldc?.dc),attack:scalar(s.spelldc?.value),

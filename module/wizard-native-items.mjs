@@ -57,6 +57,34 @@ function pairs(parts, candidates, distinguish) {
   return result;
 }
 
+// The printed deity placeholder is text. Keep it recognisable in both
+// directions without allowing markup through the catalogue boundary.
+export function loreLabel(name) {
+  return name === "<Deity> Lore" ? "‹Deity› Lore" : name;
+}
+
+// Only an installed, verified system NPC can supply local Lore details.
+// Keep the reviewed name and modifier authoritative. Never import an
+// unrelated namesake from the world or restore a deselected item.
+export function loreItems(parts, template) {
+  if (!parts.length) return [];
+  const originals = (template?.actor.items ?? [])
+    .filter(i => i.type === "lore" && i.system && identified(i))
+    .map(i => ({...i, name:loreLabel(i.name)}));
+  const matches = new Map(pairs(parts, originals, (part,i) => part.modifier === i.system.mod?.value));
+  return parts.map(part => {
+    const original = matches.get(part);
+    const item = {name:part.name,type:"lore",system:{mod:{value:part.modifier},proficient:{value:0}}};
+    if (original) {
+      if (original.img) item.img = original.img;
+      for (const key of ["slug","traits","proficient","variants","rules"]) {
+        if (original.system[key] != null) item.system[key] = structuredClone(original.system[key]);
+      }
+    }
+    return item;
+  });
+}
+
 function sameStrike(part, item) {
   const s = item.system;
   const hit = Object.values(s.damageRolls ?? {})[0];

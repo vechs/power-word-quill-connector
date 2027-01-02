@@ -837,6 +837,11 @@ class Session(RelayFixture):
                        items=[feature], passives=[feature], effects=[feature])
         self.assertTrue(valid(item))
         self.assertTrue(valid(monster))
+        lore = dict(kind="lore", name="Harbour Lore", modifier=170)
+        self.assertTrue(valid(dict(monster, skills=[lore])))
+        for bad in (dict(lore, kind=None), dict(lore, kind="skill"), dict(lore, name="x"*161),
+                    dict(lore, modifier=201), dict(lore, modifier=True), dict(lore, system={})):
+            self.assertFalse(valid(dict(monster, skills=[bad])))
         for bad in ([], [bonus] * 33, [{}], [dict(bonus, value=0)], [dict(bonus, value=True)],
                     [dict(bonus, value="@actor.level+1")], [dict(bonus, selector="all")], [dict(bonus, predicate=[])],
                     [dict(bonus, key="GrantItem")], [dict(resistance, value=51)], [dict(weakness, type="custom")]):

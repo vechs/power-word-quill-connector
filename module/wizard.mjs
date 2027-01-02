@@ -1,4 +1,5 @@
 import { localTemplate, restoreActor, restoreToken } from "./wizard-template.mjs";
+import { loreItems } from "./wizard-native-items.mjs";
 import { validArtwork, downloadArtwork, uploadArtwork, tokenizer, matchArtwork } from "./wizard-art.mjs";
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { ruleProfile, resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
@@ -13,12 +14,12 @@ const integer = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
 const common = ["system", "kind", "name", "description"];
 const modifiers = ["fortitude", "reflex", "will", "perception"];
 
-function plain(text, description = false, links = false) {
+function plain(text, description = false, links = false, limit = 80) {
   if (typeof text !== "string" || (links ? !validWiki(text) : /\[\[|\]\]/.test(text)) ||
       /[<>]|@[\p{L}\p{N}_.:-]+\s*\[|\{\{|[a-fA-F0-9]{64}/u.test(text) ||
       /[\p{Cc}\p{Cf}\p{Cs}]/u.test(description ? text.replaceAll("\n", "") : text)) return false;
   const size = Array.from(text).length;
-  return description ? size <= 3000 : size > 0 && size <= 80 && text.trim() === text;
+  return description ? size <= 3000 : size > 0 && size <= limit && text.trim() === text;
 }
 
 const damageTypes = ["slashing", "piercing", "bludgeoning", "bleed", "acid", "cold", "electricity", "fire",
@@ -158,7 +159,9 @@ function valid(d) {
       strikes(d).length <= 10 && strikes(d).every(validStrike) &&
       optional(d, "adjustment", n => ["weak", "normal", "elite"].includes(n)) &&
       list("traits", plain) && list("languages", plain) &&
-      list("skills", s => exact(s, ["name", "modifier"]) && plain(s.name) && integer(s.modifier, -10, 60)) &&
+      list("skills", s => exact(s, ["name", "modifier"], ["kind"]) &&
+        (Object.hasOwn(s, "kind") ? s.kind === "lore" && plain(s.name, false, false, 160) && integer(s.modifier, -10, 200)
+          : plain(s.name) && integer(s.modifier, -10, 60))) &&
       list("actions", a => validFeature(a, true)) &&
       ["items", "passives", "effects"].every(key => list(key, validFeature)) &&
       list("immunities", r => exact(r, ["name"]) && plain(r.name)) &&
@@ -187,6 +190,12 @@ function knownSlug(dictionary, name) {
     Object.hasOwn(dictionary ?? {}, slug) ? slug : null;
 }
 
+// Compare multisets after Foundry hooks, independent of assigned IDs and order.
+function loreReceipt(items) {
+  return Array.from(items).filter(i => i.type === "lore")
+    .map(i => JSON.stringify([i.name, i.system?.mod?.value])).sort();
+}
+
 function resolveLabels(d) {
   const config = globalThis.CONFIG?.PF2E;
   const traitKeys = d.kind === "monster" ? config?.creatureTraits :
@@ -202,7 +211,13 @@ function resolveLabels(d) {
     if (slug) languages.add(slug);
     else custom.push("Language · " + name);
   }
-  for (const { name, modifier } of d.skills ?? []) {
+  const lore = [];
+  for (const skill of d.skills ?? []) {
+    if (skill.kind === "lore") {
+      lore.push(skill);
+      continue;
+    }
+    const { name, modifier } = skill;
     const slug = knownSlug(config?.skills, name);
     if (slug && !skills.has(slug)) skills.set(slug, { base:modifier });
     else custom.push("Skill · " + name + " · " + modifier);
@@ -253,7 +268,7 @@ function resolveLabels(d) {
     }
     return { attack, values };
   });
-  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), custom,
+  return { traits:[...traits], languages:[...languages], skills:Object.fromEntries(skills), lore, custom,
     attributes, speed, senses, lines, attacks };
 }
 
@@ -321,6 +336,7 @@ function summary(d, labels, sources = noItems) {
   if (labels.traits.length) labelLines.push("Traits · " + labels.traits.join(", "));
   if (labels.languages.length) labelLines.push("Languages · " + labels.languages.join(", "));
   for (const [name, skill] of Object.entries(labels.skills)) if (skill.base !== null) labelLines.push("Skill · " + name + " · " + skill.base);
+  for (const skill of labels.lore) labelLines.push("Lore · " + skill.name + " · " + skill.modifier);
   for (const text of labels.custom) labelLines.push("Text only · " + text);
   if (d.kind === "item") return [
     "Level " + d.level + " · " + d.rarity, d.price_gp + " gp · Bulk " + d.bulk,
@@ -671,6 +687,7 @@ export async function createWizard(request, active, signal, review, escape, artw
   spellLabels(d, labels, sources, template);
   const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
+  if (labels.lore.length) data.items.push(...loreItems(labels.lore, template));
   const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
   const visibilityPrompt = "Original public notes can be shown on the Actor sheet or kept in GM notes.";
   if (template) {
@@ -797,6 +814,7 @@ export async function createWizard(request, active, signal, review, escape, artw
   const directory = type === "Actor" ? game.actors : game.items;
   let created;
   const expected = spellReceipt(data.items ?? []);
+  const expectedLore = loreReceipt(data.items ?? []);
   try {
     created = await foundry.documents[type].implementation.create(data, data.items?.some(item => item._id) ? { keepEmbeddedIds:true } : {});
   } finally {
@@ -806,7 +824,9 @@ export async function createWizard(request, active, signal, review, escape, artw
   if (!live() || !inFolder(created, folder) || created.name !== preview.name || !privateDocument(created)) {
     return result("conflict");
   }
-  if (!spellsIntact(created, expected) || (data.img && created.img !== data.img)) return result("partial");
+  if (!spellsIntact(created, expected) ||
+      (expectedLore.length && JSON.stringify(loreReceipt(created.items?.values() ?? [])) !== JSON.stringify(expectedLore)) ||
+      (data.img && created.img !== data.img)) return result("partial");
   if (ring) {
     // A failed third-party write is ambiguous. Never retry with another
     // provider, and never tokenize a matching existing Actor or placed token.
