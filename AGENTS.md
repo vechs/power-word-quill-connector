@@ -104,6 +104,11 @@ Never prompt again or add a timed unlock for paired catalogue reads. Re-run
 Request identification fields only for Item packs. Test Actor selection after
 Foundry v14 rebuilds the index on preview and again after reconnecting.
 
+Exercise the v14 index rebuild during GM spell lookup too. Treat omitted and
+null compendium timestamps as absent, reject actual revision changes and
+keep identification checks on full documents. Test prepared spell placements
+against the source fixture when available.
+
 Keep link-check/ separate from Foundry and relay archives. Import only the pure wiki syntax checker, never connect to a world or reuse registration or desktop tokens. Test with `node --test tests/link-check.test.mjs`.
 
 Keep the journal walkthrough in docs/journals.md aligned with the PWQ Foundry guide and the synthetic vtt-library fixture. Verify permission descriptions against module/library.mjs. Keep screenshots outside the module package.

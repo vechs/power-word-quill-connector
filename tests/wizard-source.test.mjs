@@ -27,10 +27,18 @@ function spellPack(root) {
     collection, documentName:"Item", metadata:{ packageName:"pf2e", packageType:"system" },
     index:new Map(), visible:true, testUserPermission:user => user === gm,
     getUuid:id => "Compendium." + collection + ".Item." + id,
-    async getIndex() { return this.index; },
+    async getIndex({fields}) { this.fields=fields;return this.index; },
     async getDocument(id) {
       const item = read(paths.get(id));
       const uuid = this.getUuid(id);
+      const row={_id:id,uuid};
+      for(const field of this.fields){
+        const parts=field.split("."),last=parts.pop();
+        const obj=parts.reduce((r,p)=>r[p]??={},row);
+        obj[last]=field.split(".").reduce((r,p)=>r?.[p],item);
+      }
+      row._stats.modifiedTime ??= null;
+      this.index.set(id,row);
       loaded.set(uuid, item);
       return documentOf(uuid, item.name, 2, { type:item.type, system:item.system, pack:collection,
         inCompendium:true, toObject:() => structuredClone(item) });

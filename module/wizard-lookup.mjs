@@ -24,6 +24,25 @@ function eligible(entry) {
     entry.type && entry.visible !== false && identified(entry);
 }
 
+// Foundry v14 creates missing index paths on getDocument. Only normalise
+// this exact synthetic field on PF2e non-physical GM lookup rows. Always
+// validate the full document and the original grants separately.
+function indexEligible(entry) {
+  const state = entry?.system?.identification;
+  if (["spell", "action", "melee", "effect"].includes(entry?.type) &&
+      state && Object.hasOwn(state, "status") && state.status === undefined &&
+      Object.keys(state).length === 1) {
+    return eligible({ ...entry, system:{...entry.system, identification:undefined} });
+  }
+  return eligible(entry);
+}
+
+// v14 can omit modifiedTime on an index row, then populate it with null
+// when the document loads. Both mean no timestamp. Keep world checks exact.
+function indexRevision(value) {
+  return value === undefined ? null : value;
+}
+
 function documentMatches(doc, row) {
   return doc?.documentName === "Item" && !doc.parent && doc.uuid === row.uuid && doc.id === row.id &&
     doc.name === row.name && doc.type === row.type && granted(doc) && identified(doc) &&
@@ -89,8 +108,10 @@ export async function wizardLookup(active) {
       origin:entry._stats?.compendiumSource ?? entry.flags?.core?.sourceId,
       current() {
         const fresh = current();
-        return eligible(fresh) && fresh.name === name && fresh.type === type && fresh.system?.slug === identifier &&
-          fresh._stats?.modifiedTime === revision;
+        if (!(pack ? indexEligible(fresh) : eligible(fresh)) || fresh.name !== name ||
+            fresh.type !== type || fresh.system?.slug !== identifier) return false;
+        const updated = fresh._stats?.modifiedTime;
+        return pack ? indexRevision(updated) === indexRevision(revision) : updated === revision;
       } };
     add(names, key(name), row);
     if (typeof identifier === "string") add(slugs, slug(identifier), row);
@@ -111,7 +132,7 @@ export async function wizardLookup(active) {
       "system.identified", "system.identification.status"] });
     if (!valid() || !accessible(pack) || index !== pack.index) stale();
     for (const [id, entry] of index.entries()) {
-      if (typeof id !== "string" || !ID.test(id) || entry?._id !== id || !eligible(entry) ||
+      if (typeof id !== "string" || !ID.test(id) || entry?._id !== id || !indexEligible(entry) ||
           pack.invalidDocumentIds?.has(id)) continue;
       const uuid = "Compendium." + pack.collection + ".Item." + id;
       if (pack.getUuid(id) !== uuid || (entry.uuid !== undefined && entry.uuid !== uuid)) continue;

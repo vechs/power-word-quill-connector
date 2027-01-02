@@ -192,3 +192,68 @@ test("fetch may repopulate a row in the same index with the same identity and ve
   p.index.get("arc")._stats.modifiedTime++;
   assert.equal(lookup.current(), false);
 });
+
+test("v14 GM lookup rechecks nonphysical items against a regenerated index and a full document", async () => {
+  for (const type of ["spell","action","melee","effect"]) {
+    const {pack}=setup(), p=pack(), doc=p.put("arc","Arc",type);
+    p.getDocument=async id=>{
+      p.index.get(id).system={identification:{status:undefined}};
+      return doc;
+    };
+    const lookup=await wizardLookup(active);
+    assert.equal(await lookup.item("Arc",type),doc);
+    assert.equal(lookup.current(),true);
+    assert.equal(await (await wizardLookup(active)).item("Arc",type),doc);
+    p.index.get("arc").system.identification.status="unidentified";
+    assert.equal(lookup.current(),false);
+    assert.equal(await (await wizardLookup(active)).item("Arc",type),null);
+  }
+});
+test("v14 lookup keeps actual identification, visibility, and item grants", async () => {
+  for(const fields of [
+    {type:"equipment",system:{identification:{status:undefined}}},
+    {system:{identification:{status:null}}},
+    {system:{identification:{}}},
+    {system:{identification:{status:undefined},identified:false}},
+    {system:{identification:{status:undefined}},isIdentified:false},
+    {system:{identification:{status:undefined}},visible:false}]) {
+    const {pack}=setup(), p=pack();
+    p.put("x","Hidden","spell",fields);
+    assert.equal(await (await wizardLookup(active)).item("Hidden"),null);
+  }
+  const {pack}=setup(), p=pack(), doc=p.put("arc","Arc","spell");
+  p.index.get("arc").system={identification:{status:undefined}};
+  doc.system={identification:{status:"unidentified"}};
+  const lookup=await wizardLookup(active);
+  await assert.rejects(lookup.item("Arc","spell"));
+});
+
+test("v14 compendium timestamps can be absent before load and null afterwards, but real changes invalidate the lookup", async () => {
+  for (const [before,after] of [[undefined,null],[null,undefined],[null,null],[10,10]]) {
+    const {pack}=setup(), p=pack(), doc=p.put("test","Sample","spell");
+    const row = p.index.get("test");
+    row._stats.modifiedTime = before;
+    p.getDocument = async id => {
+      p.index.set(id,{...row,system:{identification:{status:undefined}},_stats:{modifiedTime:after}});
+      doc._stats.modifiedTime=after;
+      return doc;
+    };
+    const lookup=await wizardLookup(active);
+    assert.equal(await lookup.item("Sample","spell"),doc);
+    assert.equal(lookup.current(),true);
+    p.index.get("test")._stats.modifiedTime=11;
+    assert.equal(lookup.current(),false);
+  }
+  for (const [before,after] of [[10,null],[10,undefined],[10,11],[undefined,10],[null,0],[null,{}]]) {
+    const {pack}=setup(), p=pack(), doc=p.put("test","Sample","spell");
+    const row=p.index.get("test");
+    row._stats.modifiedTime=before;
+    p.getDocument=async () => {
+      row._stats.modifiedTime=after;
+      doc._stats.modifiedTime=after;
+      return doc;
+    };
+    const lookup=await wizardLookup(active);
+    await assert.rejects(lookup.item("Sample","spell"));
+  }
+});
