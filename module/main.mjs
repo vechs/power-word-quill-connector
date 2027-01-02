@@ -513,6 +513,7 @@ async function connect(version) {
             if (wizardReview && data.catalogue === 1) catalogue = new Catalogue(ws);
             ws.send(JSON.stringify({ wizard:1, connector,
               ...(data.wizardNotices === 1 ? {wizardNotices:1} : {}),
+              ...(data.wizardTemplateOrigin === 1 ? {wizardTemplateOrigin:1} : {}),
               ...(data.wizardRuleProfiles === 1 ? {wizardRuleProfiles:1} : {}),
               ...(catalogue ? {catalogue:1} : {}), ...(art ? {wizardArtwork:1} : {}) }));
           }

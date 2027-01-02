@@ -361,11 +361,11 @@ def wizard_links(value):
     return "]]" not in value
 
 
-def valid_wizard(request, artwork_origin=None, *, rule_profiles=True):
+def valid_wizard(request, artwork_origin=None, *, rule_profiles=True, template_origin=True):
     """Only closed, bounded PF2e schemas may reach a GM review dialog."""
-    def text(value, description=False, links=False):
+    def text(value, description=False, links=False, limit=80):
         return (type(value) is str and
-                (len(value) <= 3000 if description else 1 <= len(value) <= 80 and value.strip() == value) and
+                (len(value) <= 3000 if description else 1 <= len(value) <= limit and value.strip() == value) and
                 not re.search(r"[<>]|@[\w.:-]+\s*\[|\{\{|[a-fA-F0-9]{64}", value) and
                 (wizard_links(value) if links else "[[" not in value and "]]" not in value) and
                 not any(unicodedata.category(c) in ("Cc", "Cf", "Cs") and
@@ -379,6 +379,12 @@ def valid_wizard(request, artwork_origin=None, *, rule_profiles=True):
 
     def shape(obj, required, optional=()):
         return type(obj) is dict and set(obj).difference(optional) == required
+
+    def origin(row):
+        return (template_origin and shape(row, {"name", "text"}, {"publication"}) and text(row["name"]) and
+                ("publication" not in row or text(row["publication"], limit=200)) and
+                type(row["text"]) is list and len(row["text"]) <= 256 and
+                all(type(h) is str and HEX.fullmatch(h) for h in row["text"]))
 
     def detail(value):
         return text(value, True) and len(value) <= 500
@@ -593,7 +599,9 @@ def valid_wizard(request, artwork_origin=None, *, rule_profiles=True):
             "items": feature, "immunities": lambda row: shape(row, {"name"}) and text(row["name"]),
             "resistances": defense, "weaknesses": defense, "senses": sense, "speeds": speed, "spellcasting": casting,
         }
-        optional = primary | {"adjustment", "attacks"} | set(lists)
+        if "template_origin" in d and not origin(d["template_origin"]):
+            return False
+        optional = primary | {"adjustment", "attacks", "template_origin"} | set(lists)
         return (shape(d, common | stats | {"level", "hp", "ac", "speed"}, optional) and
                 integer(d["level"], -1, 25) and integer(d["hp"], 1, 5000) and integer(d["ac"], 1, 80) and
                 integer(d["speed"], 0, 200) and all(integer(d[k], -10, 60) for k in stats) and
@@ -1299,7 +1307,8 @@ class Library:
                     features = (capabilities or {}).get("features", [])
                     if (requested or not self.gm or not current() or
                             not valid_wizard(request, artwork_origin if grant else None,
-                                             rule_profiles="wizard_rule_profiles" in features) or
+                                             rule_profiles="wizard_rule_profiles" in features,
+                                             template_origin="wizard_template_origin" in features) or
                             ("game_notices" in request["draft"] and "wizard_notices" not in features) or
                             (grant and (time.time() >= grant["expires"] or
                                         hashlib.sha256(frame.data.encode()).hexdigest() != grant["digest"]))):
@@ -1410,6 +1419,7 @@ class WorldSession:
         self.artwork = False
         self.notices = False
         self.rule_profiles = False
+        self.template_origin = False
         self.catalogue = False
         self.queries = {}
         self.wizard = None
@@ -1431,6 +1441,8 @@ class WorldSession:
             features.append("wizard_notices")
         if live and self.rule_profiles:
             features.append("wizard_rule_profiles")
+        if live and self.template_origin:
+            features.append("wizard_template_origin")
         if live and self.wizard:
             features.append("wizard_grant")
             if self.catalogue:
@@ -1611,14 +1623,14 @@ class WorldSession:
                         if grant.world == self.cfg.world and (grant.user == user) != grant.gm:
                             self.snapshots.revoke(grant.world, grant.user)
                 await ws.send_json({"ready": True, "library": 2, "gmEvents": 1, "rolls": 1,
-                                    "wizard": 1, "wizardNotices": 1, "wizardRuleProfiles": 1,
+                                    "wizard": 1, "wizardNotices": 1, "wizardRuleProfiles": 1, "wizardTemplateOrigin": 1,
                                     "wizardGrant": bool(self.cfg.wizard_secret),
                                     **({"wizardArtwork": 1, "catalogue": 1} if self.cfg.wizard_secret else {})})
                 async for frame in ws:
                     if frame.type != aiohttp.WSMsgType.TEXT:
                         break
                     packet = frame.json()
-                    if type(packet) is dict and set(packet) - {"wizardArtwork", "wizardNotices", "wizardRuleProfiles", "catalogue"} == {"wizard", "connector"}:
+                    if type(packet) is dict and set(packet) - {"wizardArtwork", "wizardNotices", "wizardRuleProfiles", "wizardTemplateOrigin", "catalogue"} == {"wizard", "connector"}:
                         if (self.connector is not None or type(packet["wizard"]) is not int or
                                 packet["wizard"] != 1 or type(packet["connector"]) is not str or
                                 not CONNECTOR_VERSION.fullmatch(packet["connector"])):
@@ -1631,6 +1643,10 @@ class WorldSession:
                             if type(packet["wizardRuleProfiles"]) is not int or packet["wizardRuleProfiles"] != 1:
                                 raise ValueError()
                             self.rule_profiles = True
+                        if "wizardTemplateOrigin" in packet:
+                            if type(packet["wizardTemplateOrigin"]) is not int or packet["wizardTemplateOrigin"] != 1:
+                                raise ValueError()
+                            self.template_origin = True
                         if "catalogue" in packet:
                             if not self.cfg.wizard_secret or type(packet["catalogue"]) is not int or packet["catalogue"] != 1:
                                 raise ValueError()
@@ -1678,7 +1694,7 @@ class WorldSession:
                 if self.wizard and self.wizard.reader:
                     invalid.append(self.wizard.detach())
                 self.gm = self.connector = self.wizard = None
-                self.notices = self.rule_profiles = self.artwork = self.catalogue = False
+                self.notices = self.rule_profiles = self.template_origin = self.artwork = self.catalogue = False
                 for done, _ in self.queries.values():
                     if not done.done():
                         done.set_result(None)

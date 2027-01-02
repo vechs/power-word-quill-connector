@@ -236,3 +236,19 @@ test("opted-in catalogue text retains literal save DCs without the native check 
   assert.equal(mechanics(item).description, "");
   assert.equal(mechanics(item, true).description, "60 feet. DC 29 Will DC 17 Reflex DC 31 Fortitude Custom");
 });
+
+test("opted-in live templates retain PF2e-only glossary descriptions as visible text", () => {
+  setup();
+  const requested=[];
+  game.i18n={localize(key){requested.push(key);return "Restored glossary text.";}};
+  document.createElement=()=>{
+    const content={querySelectorAll:()=>[],textContent:""};
+    return {content,set innerHTML(value){content.textContent=value;}};
+  };
+  const item={type:"action",system:{description:{
+    value:"@Localize[PF2E.NPC.Abilities.Glossary.ShadowSight] @Localize[Other.Campaign.Secret]"}}};
+  assert.equal(mechanics(item,false).description,"");
+  assert.equal(requested.length,0);
+  assert.equal(mechanics(item,true).description,"Restored glossary text.");
+  assert.deepEqual(requested,["PF2E.NPC.Abilities.Glossary.ShadowSight"]);
+});

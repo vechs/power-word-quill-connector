@@ -498,12 +498,15 @@ class Session(RelayFixture):
 
     async def test_signed_wizard_rule_profiles(self):
         gm = await self.roster()
-        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1})
+        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1, "wizardTemplateOrigin":1})
         command = dict(op="wizard", draft=mechanics_fixture("pf2e-rule-profiles"))
+        command["draft"]["template_origin"] = dict(name="Moon", publication="Synthetic", text=["d"*64])
         payload = json.dumps(command)
         async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
             await client.send_json(self.signed(payload))
-            self.assertIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
+            features = (await client.receive_json(timeout=2))["features"]
+            self.assertIn("wizard_rule_profiles", features)
+            self.assertIn("wizard_template_origin", features)
             await client.send_str(payload)
             envelope = await gm.receive_json(timeout=2)
             self.assertEqual(envelope["request"], command)
@@ -520,6 +523,28 @@ class Session(RelayFixture):
             self.assertNotIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
             await client.send_str(payload)
             self.assertEqual((await client.receive_json(timeout=2))["status"], "failed")
+
+    async def test_signed_wizard_template_origin_requires_current_gm_support(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1})
+        draft = dict(mechanics_fixture(), template_origin={"name":"Tern","text":[]})
+        payload = json.dumps(dict(op="wizard", draft=draft))
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            self.assertNotIn("wizard_template_origin", (await client.receive_json(timeout=2))["features"])
+            await client.send_str(payload)
+            self.assertEqual((await client.receive_json(timeout=2))["status"], "failed")
+
+    def test_template_origin_cannot_carry_source_documents(self):
+        def accepts(origin):
+            return valid_wizard(dict(op="wizard",draft=dict(mechanics_fixture(),template_origin=origin)))
+        hint = dict(name="Tern", text=[])
+        self.assertTrue(accepts(hint))
+        self.assertTrue(accepts(dict(hint, publication="界"*200, text=["e"*64]*256)))
+        for invalid in (None, {}, dict(hint, publication=None), dict(hint, publication="Z"*201),
+                        dict(hint, name="@UUID[invalid]"), dict(hint, uuid="extra"), dict(hint, text=""),
+                        dict(hint, text=["a"*64]*257), dict(hint, text=["A"*64]), dict(hint, text=[False])):
+            self.assertFalse(accepts(invalid))
 
     def test_wizard_rule_profiles_are_exact(self):
         draft = mechanics_fixture("pf2e-rule-profiles")
@@ -621,13 +646,16 @@ class Session(RelayFixture):
 
     async def test_browser_wizard_rule_profiles_via_gm_library(self):
         gm = await self.roster()
-        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1})
+        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1, "wizardTemplateOrigin":1})
         verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
         await gm.send_json({"library":2, "enable":verifier})
         async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
             await client.send_json({"world":"game", "token":THREE})
-            self.assertIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
+            features = (await client.receive_json(timeout=2))["features"]
+            self.assertIn("wizard_rule_profiles", features)
+            self.assertIn("wizard_template_origin", features)
             command = dict(op="wizard", draft=mechanics_fixture("pf2e-rule-profiles"))
+            command["draft"]["template_origin"] = dict(name="Moon", text=[])
             await client.send_json(command)
             envelope = await gm.receive_json(timeout=2)
             self.assertEqual(envelope["request"], command)

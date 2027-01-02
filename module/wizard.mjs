@@ -1,3 +1,4 @@
+import { localTemplate, restoreActor, restoreToken } from "./wizard-template.mjs";
 import { validArtwork, downloadArtwork, uploadArtwork, tokenizer, matchArtwork } from "./wizard-art.mjs";
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
 import { ruleProfile, resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
@@ -125,6 +126,14 @@ function validCasting(row) {
       integer(spell.rank, 0, 10) && optional(spell, "uses", n => integer(n, 1, 99)));
 }
 
+function validOrigin(origin) {
+  return exact(origin,["name","text"],["publication"]) && plain(origin.name) &&
+    optional(origin,"publication",t => plain(t,true) && !/[\r\n]/.test(t) &&
+      t.trim() === t && integer(Array.from(t).length,1,200)) &&
+    Array.isArray(origin.text) && origin.text.length <= 256 &&
+    origin.text.every(h => typeof h === "string" && /^[a-f0-9]{64}$/.test(h));
+}
+
 function valid(d) {
   if (d?.system !== "pf2e" || !plain(d.name) || !plain(d.description, true, true) ||
       new TextEncoder().encode(JSON.stringify(d)).length > 30000) return false;
@@ -140,9 +149,9 @@ function valid(d) {
     const fields = [...common, ...modifiers, "level", "hp", "ac", "speed"];
     const options = [...primary, ...strikeOptions, "adjustment", "traits", "languages", "skills", "attacks",
       "actions", "items", "passives", "effects", "immunities", "resistances", "weaknesses", "speeds",
-      "senses", "skill_modifiers", "spellcasting"];
+      "senses", "skill_modifiers", "spellcasting", "template_origin"];
     const list = (key, check) => optionalList(d, key, 256, check);
-    return exact(d, fields, options) &&
+    return exact(d, fields, options) && optional(d,"template_origin",validOrigin) &&
       integer(d.level, -1, 25) && integer(d.hp, 1, 5000) && integer(d.ac, 1, 80) &&
       integer(d.speed, 0, 200) && modifiers.every(key => integer(d[key], -10, 60)) &&
       optional(d, "attacks", rows => Array.isArray(rows) && integer(rows.length, 1, 10)) &&
@@ -597,7 +606,13 @@ export async function createWizard(request, active, signal, review, escape, artw
   if (!valid(d)) return result("failed");
   // Build the inert preview and exact source before yielding to the reviewer.
   const labels = resolveLabels(d);
-  let lookup, existing, sources = noItems;
+  let lookup, existing, template, sources = noItems;
+  if (d.template_origin) {
+    try {
+      template = await localTemplate(d, current);
+    } catch { return result("conflict"); }
+    if (!current() || signal?.aborted || (template && !template.current())) return result("conflict");
+  }
   const needsLinks = JSON.stringify(d).includes("[[");
   const hasParts = d.kind === "monster" && (labels.attacks.length || d.actions || d.passives ||
     d.effects || d.items || d.spellcasting?.some(row => row.spells?.length));
@@ -606,7 +621,7 @@ export async function createWizard(request, active, signal, review, escape, artw
     try {
       lookup = await wizardLookup(current);
       if (d.kind === "item") existing = await lookup.item(d.name, d.item_type ?? "equipment");
-      if (hasParts) sources = await resolveItems(d, labels.attacks, lookup);
+      if (hasParts) sources = await resolveItems(d, labels.attacks, lookup, template, validRule);
     } catch {
       return result("conflict");
     }
@@ -615,7 +630,7 @@ export async function createWizard(request, active, signal, review, escape, artw
   let artMatch;
   const encounter = d.kind === "encounter";
   const enhanced = encounter && enhancedEncounter();
-  const live = () => current() && (!lookup || lookup.current()) && (!artMatch || artMatch.current()) &&
+  const live = () => current() && (!template || template.current()) && (!lookup || lookup.current()) && (!artMatch || artMatch.current()) &&
     (!encounter || enhancedEncounter() === enhanced);
   // A requested standalone item must never silently replace a GM document
   // or make a second copy. No document identifiers leave this client.
@@ -636,6 +651,17 @@ export async function createWizard(request, active, signal, review, escape, artw
   const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
+  if (template) {
+    const extra = labels.custom.map(text => "<p>" + format(text) + "</p>").join("");
+    restoreActor(data, d, template, extra);
+    const note = data.system.details.publicNotes ? "Original public notes will be visible on the sheet." :
+      "The wizard description stays in GM notes.";
+    preview.text = "Restore native details from " + template.actor.name + " · " + template.pack +
+      "\nUse local statistics, selected item details and unedited rich text. " + note + "\n\n" + preview.text;
+  } else if (d.template_origin) {
+    preview.text = "No unique installed PF2e source for " + d.template_origin.name +
+      ". Only wizard fields and individually matched items are available. Cancel to check your packs.\n\n" + preview.text;
+  }
   if (notices) {
     data.flags = {"power-word-quill-connector":{gameSources:notices,...(registry ? {gameNotices:registry} : {})}};
     const credit = [...notices.map(s => s.publication + " · " + s.license + (s.notice ? "\n" + s.notice : "")),
@@ -677,6 +703,7 @@ export async function createWizard(request, active, signal, review, escape, artw
       preview.text = "Use matching artwork from " + artMatch.label + ".\n" + preview.text;
     }
   }
+  if (template) restoreToken(data,d,template,!!image);
   const ring = type === "Actor" && image ? tokenizer() : undefined;
   // Never re-encode publisher artwork into the public uploads directory.
   const confirm = !image ? options => review(preview, null, audience, signal, proposal.label, options) : async options => {
@@ -724,12 +751,12 @@ export async function createWizard(request, active, signal, review, escape, artw
     }
     if (!allowed() || !currentFolder(folder, type)) return result("partial");
   }
-  if (type === "Actor" && data.img) data.prototypeToken ??= {texture:{src:data.img}};
+  if (type === "Actor" && data.img) (data.prototypeToken ??= {}).texture ??= {src:data.img};
   const directory = type === "Actor" ? game.actors : game.items;
   let created;
   const expected = spellReceipt(data.items ?? []);
   try {
-    created = await foundry.documents[type].implementation.create(data, expected.length ? { keepEmbeddedIds:true } : {});
+    created = await foundry.documents[type].implementation.create(data, data.items?.some(item => item._id) ? { keepEmbeddedIds:true } : {});
   } finally {
     refreshExports(directory);
   }

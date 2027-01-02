@@ -26,7 +26,16 @@ function prose(raw,limit) {
   if (!raw || typeof raw!=="string" || raw.length>64000) return "";
   // Inert template, never inserted in the application.
   const root=document.createElement("template");
-  root.innerHTML=raw;
+  // A whole ability can be just a PF2e glossary reference. Resolve only this
+  // fixed namespace in the opted-in projection, before removing private HTML.
+  let remaining = 12;
+  const expanded = raw.replace(/@Localize\[(PF2E\.NPC\.Abilities\.Glossary\.\w{1,80})\]/g, (tag,key) => {
+    if (remaining-- <= 0) return tag;
+    const value = globalThis.game?.i18n?.localize?.(key);
+    return typeof value === "string" && value !== key && value.length <= 4000 ? value : tag;
+  });
+  if (expanded.length > 64000) return "";
+  root.innerHTML=expanded;
   for (const e of root.content.querySelectorAll("script,style,iframe,template,svg,object,[hidden],[data-visibility],[data-secret],[style],.secret,.gm-only,.gm-notes,.hidden")) e.remove();
   for (const e of root.content.querySelectorAll("p,li,br,div")) e.after(" ");
   const text=root.content.textContent.replace(/@(\w+)\[([^\]]*)\](?:\{([^{}]*)\})?/g,publicLabel)

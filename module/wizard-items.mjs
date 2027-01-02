@@ -1,5 +1,7 @@
 // Resolve only inside the active GM's Foundry client. No item sources, IDs
 // or pack metadata travel back to the wizard or relay.
+import { selectNative, applyNative, selectCasting, restoreCasting } from "./wizard-native-items.mjs";
+
 const gear = ["equipment", "weapon", "armor", "shield", "consumable", "backpack", "treasure", "book", "ammunition"];
 export const noItems = { matched:new Map(), spells:new Map(), lines:[] };
 
@@ -67,6 +69,22 @@ function inheritedRules(native, reviewed) {
   });
 }
 
+// Both projections accept only complete rule sets. If the template set is
+// editable, the GM can remove the last rule as well as change a value. Never
+// silently merge a removed rule back from the native source.
+function editable(rules, validRule) {
+  if (!validRule || !Array.isArray(rules) || !rules.length || rules.length > 32) return false;
+  return rules.every(rule => {
+    if (ruleProfile(rule) !== undefined) return validRule(rule);
+    const value = {...rule};
+    for (const key of ["type", "selector"]) {
+      if (Array.isArray(value[key]) && value[key].length === 1) value[key] = value[key][0];
+    }
+    if (Array.isArray(value.predicate) && !value.predicate.length) delete value.predicate;
+    return validRule(value);
+  });
+}
+
 // Keep the reviewed values (e.g. NPC damage or reaction cost), while carrying
 // over uncaptured mechanics such as attack effects, traits and system rules.
 export function embedded(base, author, sources) {
@@ -74,7 +92,10 @@ export function embedded(base, author, sources) {
   if (!item) return base;
   const original = item.system;
   const system = { ...original, ...base.system };
-  if (Array.isArray(original.rules) && base.system.rules) {
+  const native = sources.native?.selected.has(item);
+  if (native && base.type !== "melee" && editable(original.rules, sources.native.validRule)) {
+    system.rules = base.system.rules ?? [];
+  } else if (Array.isArray(original.rules) && base.system.rules) {
     const kept = inheritedRules(original.rules, base.system.rules);
     if (kept.length) {
       system.rules = [...base.system.rules, ...kept];
@@ -83,18 +104,28 @@ export function embedded(base, author, sources) {
   }
   if (base.type === "effect" && original.duration) system.duration = original.duration;
   if (base.type === "melee") {
+    if (native && original.traits) {
+      system.traits = {...original.traits, value:base.system.traits?.value ?? []};
+    }
     if (!base.system.range) delete system.range;
     if (original.description?.value && base.system.description) {
       system.description = { value:original.description.value + base.system.description.value };
     }
+  } else if (native) {
+    applyNative(author, item, system, sources.native);
   } else if (!author.description || author.description.endsWith("…")) {
     if (original.description?.value) system.description = original.description;
   }
   return { ...item, name:base.name, system };
 }
 
-export async function resolveItems(d, attacks, lookup) {
+export async function resolveItems(d, attacks, lookup, template, validRule) {
   const sources = { matched:new Map(), spells:new Map(), lines:[] };
+  if (template) {
+    sources.native = selectNative(d, attacks, template, sources);
+    sources.native.validRule = validRule;
+  }
+  const casters = sources.native ? selectCasting(d, sources) : null;
   const tasks = [];
   for (const [field, types] of [["actions","action"], ["passives","action"], ["items",gear], ["effects","effect"]]) {
     for (const part of d[field] ?? []) tasks.push([part, types]);
@@ -105,26 +136,36 @@ export async function resolveItems(d, attacks, lookup) {
   }
   for (let i = 0; i < tasks.length; i += 6) {
     await Promise.all(tasks.slice(i, i + 6).map(async ([part, type]) => {
+      if (sources.matched.has(part)) return;
       const doc = await lookup.item(part.name, type);
       if (doc) sources.matched.set(part, snapshot(doc));
     }));
   }
   for (const row of d.spellcasting ?? []) {
     const ritual = row.mode === "ritual";
-    const entry = { id:ritual ? "rituals" : null, items:[] };
+    const original = casters?.get(row);
+    const entry = { id:ritual ? "rituals" : null, items:[], original };
     sources.spells.set(row, entry);
     for (const spell of row.spells ?? []) {
       const item = sources.matched.get(spell);
-      if (!item || !!item.system.ritual !== ritual) {
+      // Local spell matching handles both ritual markers, including a native
+      // location of "rituals". Ordinary Item lookups require the ritual flag.
+      const local = !!item?.system.location;
+      if (!item || (!local && !!item.system.ritual !== ritual)) {
         if (item) sources.lines.push("Ritual mismatch · " + spell.name + " · notes only");
         sources.matched.delete(spell);
         continue;
       }
+      if (entry.items.includes(item)) continue;
       entry.id ??= foundry.utils.randomID();
       item._id = foundry.utils.randomID();
-      const location = item.system.location = { value:entry.id };
-      if (row.mode === "innate" && spell.uses) location.uses = { value:spell.uses, max:spell.uses };
-      if (spell.rank && (row.mode === "spontaneous" || row.mode === "innate")) location.heightenedLevel = spell.rank;
+      const location = item.system.location = { ...item.system.location, value:entry.id };
+      if (row.mode === "innate") {
+        if (!spell.uses) delete location.uses;
+        else if (location.uses?.max !== spell.uses) location.uses = { value:spell.uses, max:spell.uses };
+      }
+      if (spell.rank && (row.mode === "spontaneous" || row.mode === "innate") &&
+          (!local || (location.heightenedLevel || item.system.level?.value) !== spell.rank)) location.heightenedLevel = spell.rank;
       entry.items.push(item);
     }
   }
@@ -152,6 +193,7 @@ export function attachSpells(row, casting, sources) {
       }
     }
   }
+  if (casting && entry.original?.casting) restoreCasting(casting, entry.original);
   return entry.items;
 }
 
