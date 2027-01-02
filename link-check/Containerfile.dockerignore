@@ -1,0 +1,9 @@
+*
+!module/
+module/*
+!module/wiki-syntax.mjs
+!link-check/
+link-check/*
+!link-check/service.mjs
+!link-check/plugin.yaml
+!link-check/Containerfile

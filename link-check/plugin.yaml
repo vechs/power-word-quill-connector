@@ -1,0 +1,11 @@
+apiVersion: plugins.pwq.app/v1
+kind: Plugin
+metadata:
+  id: foundry-link-check
+  name: Foundry link syntax
+  version: 1.0.0
+  publisher: PWQ Connector
+runtime:
+  type: service
+permissions: [input.transform]
+provides: [transform]
