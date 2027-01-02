@@ -746,6 +746,51 @@ test("catalogue only indexes approved sources and loads one current template", a
   assert.equal(listeners.size,0);
 });
 
+test("v14 Actor preview remains selectable when Foundry rebuilds the pack index", async () => {
+  const {game, add, calls} = setup(gm);
+  globalThis.Hooks = {on() {}, off() {}};
+  game.system = {id:"pf2e"};
+  const {pack, addDoc} = add("Actor", "guide.tests");
+  const system = {
+    details:{level:{value:2}}, attributes:{hp:{max:20}, ac:{value:10}, speed:{value:30}},
+    perception:{mod:3}, saves:{fortitude:{value:1}, reflex:{value:2}, will:{value:3}}
+  };
+  const npc = {name:"Sample", type:"npc", system, items:[]};
+  addDoc("a", npc.name, npc, {id:"a", ...npc, toObject:() => npc});
+  const items = add("Item", "guide.gear");
+  items.addDoc("b", "Unknown", {type:"equipment", system:{identification:{status:"unidentified"}}});
+  game.settings = {get:() => ({ids:[pack.collection, items.pack.collection]})};
+  const read = pack.getDocument.bind(pack);
+  pack.getDocument = async id => {
+    const doc = await read(id);
+    // v14 reconstructs paths even when a requested field has no source value.
+    const row = {_id:id, uuid:doc.uuid, name:doc.name};
+    const [, fields] = calls.find(([id, fields]) => id === pack.collection && Array.isArray(fields));
+    for (const field of fields) {
+      const keys = field.split(".");
+      const last = keys.pop();
+      const parent = keys.reduce((obj, key) => obj[key] ??= {}, row);
+      parent[last] = field.split(".").reduce((obj, key) => obj?.[key], npc);
+    }
+    pack.index.set(id, row);
+    return doc;
+  };
+  const catalogue = new Catalogue({});
+  try {
+    const scope = "1".repeat(64);
+    const open = {scope, op:"open"};
+    const {lease} = await catalogue.query(open);
+    const query = {scope, lease, op:"search", kind:"monster", page:0, q:"Sample"};
+    const {templates:[selection]} = await catalogue.query(query);
+    await catalogue.query({...query, ...selection, op:"read"});
+    assert.equal((await catalogue.query({...query, ...selection, op:"verify"})).current, true);
+    assert.ok(calls.some(([id, fields]) => id === items.pack.collection && fields.includes("system.identification.status")));
+    assert.deepEqual((await catalogue.query({...query, kind:"item", q:""})).templates, []);
+    const next = await catalogue.query(open);
+    assert.equal((await catalogue.query({...query, lease:next.lease})).templates.length, 1);
+  } finally { catalogue.close(); }
+});
+
 test("Configure Compendiums persists GM choices and invalidates old reads without pairing or a timer", async t => {
   const {registerCatalogueSettings} = await import("../module/catalogue.mjs");
   const {game,add,calls} = setup(gm);

@@ -500,6 +500,11 @@ access invalidates existing searches. Reopen the catalogue to use the new list.
 Previously saved campaign creations remain available. Creating a document in
 Foundry still requires the GM to review the specific proposal.
 
+If a monster disappeared from search after a preview with an older connector,
+reload the active GM's Foundry tab after updating the module. Reopen the
+catalogue in Campaign Wizard and search again. This rebuilds the in-memory
+index without changing the saved source selection.
+
 Proxy WebSocket upgrades for `/v2/browser-catalogue` with the existing exact
 PWQ origin allowlist and per-world wizard signing key. This channel does not
 use player credentials, offline snapshots or publication permission.

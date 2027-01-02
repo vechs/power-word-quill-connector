@@ -101,5 +101,7 @@ pack and clear stale reads on preference or permission changes and disconnect.
 Never prompt again or add a timed unlock for paired catalogue reads. Re-run
 `node --test tests/packs.test.mjs` and the relay suite. Check the PWQ
 `tests/server/catalogue_parity.py` fixture before changing projection fields.
+Request identification fields only for Item packs. Test Actor selection after
+Foundry v14 rebuilds the index on preview and again after reconnecting.
 
 Keep link-check/ separate from Foundry and relay archives. Import only the pure wiki syntax checker, never connect to a world or reuse registration or desktop tokens. Test with `node --test tests/link-check.test.mjs`.

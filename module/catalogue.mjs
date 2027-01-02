@@ -5,7 +5,11 @@ import { cataloguePack, catalogueEntry, catalogueDocument } from "./packs.mjs";
 import { mechanics } from "./catalogue-data.mjs";
 
 const clean = (s, n=80) => typeof s === "string" && !enrich.test(s) && !/[<>{}]/u.test(s) ? label(s,n) : "";
-const fields = ["type","system.details.level.value","system.details.publication",
+// v14 rebuilds every requested property path after getDocument. Requesting
+// Item identification for Actors creates a spurious identification state.
+const actorFields = ["type","system.details.level.value","system.details.publication",
+  "system.attributes.adjustment"];
+const itemFields = ["type","system.details.level.value","system.details.publication",
   "system.publication","system.actionType.value","system.identification.status","system.attributes.adjustment"];
 const escape = s => s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 const MODULE = "power-word-quill-connector";
@@ -166,6 +170,7 @@ export class Catalogue {
     for (const src of state.sources) {
       if (!src.rows) {
         const rows=[];
+        const fields=src.pack?.documentName==="Actor" ? actorFields : itemFields;
         const index=src.pack ? await src.pack.getIndex({fields}) : game[src.id];
         this.check(state);
         const info=src.pack && cataloguePack(src.pack);
