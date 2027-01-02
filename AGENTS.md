@@ -105,6 +105,8 @@ pack and clear stale reads on preference or permission changes and disconnect.
 Never prompt again or add a timed unlock for paired catalogue reads. Re-run
 `node --test tests/packs.test.mjs` and the relay suite. Check the PWQ
 `tests/server/catalogue_parity.py` fixture before changing projection fields.
+Keep opt-in captions inert and bracket-aware. Test labelled rolls, nested damage,
+malformed input and hidden checks with `node --test tests/catalogue-prose.test.mjs`.
 Request identification fields only for Item packs. Test Actor selection after
 Foundry v14 rebuilds the index on preview and again after reconnecting.
 

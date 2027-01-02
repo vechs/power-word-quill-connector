@@ -502,6 +502,11 @@ and **Share public descriptions** are independent. All sources start unchecked.
 The setting follows your Foundry user in this world across logins. Newly installed
 packs stay unselected.
 
+With **Share public descriptions** enabled, previews keep visible captions
+such as **8 HP** on nested damage expressions and inline rolls. Roll commands
+and hidden checks stay in Foundry. Select the template again to refresh an
+older preview. This leaves any saved campaign copy untouched.
+
 The paired PWQ campaign owner can search these sources while the GM is
 connected. Opening the catalogue requires no additional prompt, pairing code or
 timed unlock. The connector keeps search results in memory, rechecks permissions

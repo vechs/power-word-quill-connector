@@ -12,7 +12,8 @@ function pick(obj,keys) {
 }
 // Preserve only the visible save and literal difficulty. Never forward the
 // enricher, evaluate dynamic values, or expose visibility-restricted checks.
-function publicLabel(_match,kind,body,caption) {
+function publicLabel(kind,body,caption) {
+  if (kind && (/visibility:/i.test(body) || (kind==="Check" && /secret|hidden|private/i.test(body)))) return "";
   if (caption) return caption;
   if (kind!=="Check") return "";
   const [save,...options]=body.split("|");
@@ -22,7 +23,39 @@ function publicLabel(_match,kind,body,caption) {
     (!/^options:[a-z0-9:,_-]+$/.test(o) || /secret|hidden|private/.test(o)))) return "";
   return "DC "+dc[0].slice(3)+" "+save[0].toUpperCase()+save.slice(1);
 }
-function prose(raw,limit) {
+// Read each token exactly once. A damage component may contain another
+// bracket pair. For rolls, both opening brackets belong to the same token.
+// Only a printed label can leave an inline roll, never the command or result.
+function visibleLabels(text) {
+  const token=/@(\w+)\[|\[\[/g, parts=[];
+  let start=0, match;
+  while ((match=token.exec(text))) {
+    const kind=match[1];
+    let depth=kind ? 1 : 2, end=token.lastIndex;
+    while (depth && end<text.length) {
+      const ch=text[end++];
+      if (ch==="[") depth++;
+      if (depth>16) return "";
+      if (ch==="]") depth--;
+    }
+    if (depth || (!kind && text[end-2]!=="]")) return "";
+    const body=text.slice(token.lastIndex,end-1);
+    let caption="";
+    if (text[end]==="{") {
+      const close=text.indexOf("}",end+1);
+      if (close<0) return "";
+      caption=text.slice(end+1,close);
+      end=close+1;
+    }
+    parts.push(text.slice(start,match.index),publicLabel(kind,body,caption));
+    start=end;
+    token.lastIndex=end;
+  }
+  parts.push(text.slice(start));
+  return parts.join("");
+}
+
+export function prose(raw,limit) {
   if (!raw || typeof raw!=="string" || raw.length>64000) return "";
   // Inert template, never inserted in the application.
   const root=document.createElement("template");
@@ -36,10 +69,18 @@ function prose(raw,limit) {
   });
   if (expanded.length > 64000) return "";
   root.innerHTML=expanded;
-  for (const e of root.content.querySelectorAll("script,style,iframe,template,svg,object,[hidden],[data-visibility],[data-secret],[style],.secret,.gm-only,.gm-notes,.hidden")) e.remove();
+  for (const e of root.content.querySelectorAll("script,style,iframe,template,svg,object,noscript,[hidden],[aria-hidden=true],[data-whose],[data-visibility],[data-secret],[style],.secret,.gm-only,.gm-notes,.hidden")) e.remove();
   for (const e of root.content.querySelectorAll("p,li,br,div")) e.after(" ");
-  const text=root.content.textContent.replace(/@(\w+)\[([^\]]*)\](?:\{([^{}]*)\})?/g,publicLabel)
-    .replace(/\[\[.*?\]\]/gs,"").replace(/\s+/g," ").trim();
+  const visible=root.content.textContent.trim();
+  // A consumable may have only a damage button for its description. Give it
+  // a readable label so an untouched copy can keep the original in Foundry.
+  const damage=/^@Damage\[[1-9]\d?d(?:4|6|8|10|12)\[([a-z]{2,24})\]\]$/.exec(visible);
+  if (damage) {
+    const kind=damage[1];
+    const label=kind==="healing" ? "Healing" : kind[0].toUpperCase()+kind.slice(1)+" damage";
+    return label.slice(0,limit);
+  }
+  const text=visibleLabels(visible).replace(/\s+/g," ").trim();
   return enrich.test(text)||/[<>{}]|Compendium\.|https?:|data:|javascript:/i.test(text)?"":Array.from(text).slice(0,limit).join("");
 }
 function exact(obj,keys) {
