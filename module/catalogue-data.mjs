@@ -139,6 +139,9 @@ export function mechanics(doc,include=false) {
   if (doc.type!=="npc") return out;
   const a=s.attributes,d=s.details,items=(doc.items??[]).filter(identified);
   const ids=new Map(items.flatMap((i,n)=>i._id?[[i._id,n]]:[]));
+  // PF2e stores this on the NPC, separately from all ordinary casting entries.
+  const dc=s.spellcasting?.rituals?.dc;
+  if (Number.isInteger(dc) && dc>0 && dc<=100) out.ritual_dc=dc;
   Object.assign(out,{description:include?prose(d.publicNotes||d.blurb,3000):"",
     level:scalar(d.level.value),hp:scalar(a.hp.max),ac:scalar(a.ac.value),speed:scalar(a.speed.value),
     perception:scalar(s.perception.mod),adjustment:scalar(a.adjustment),

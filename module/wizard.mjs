@@ -123,7 +123,7 @@ function validCasting(row) {
     integer(row.dc, 0, 100) && integer(row.attack, -10, 60) &&
     optionalList(row, "slots", 11, n => integer(n, 0, 99)) &&
     optionalList(row, "spells", 256, spell => exact(spell, ["name", "rank"], ["uses"]) && plain(spell.name) &&
-      integer(spell.rank, 0, 10) && optional(spell, "uses", n => integer(n, 1, 99)));
+      integer(spell.rank, 0, 10) && optional(spell, "uses", n => integer(n, 1, 100)));
 }
 
 function validOrigin(origin) {
@@ -257,12 +257,27 @@ function resolveLabels(d) {
     attributes, speed, senses, lines, attacks };
 }
 
-function spellLabels(d, {custom, lines}, sources) {
+function spellLabels(d, labels, sources, template) {
+  const {custom, lines} = labels;
+  // The NPC has a single ritual DC. Older drafts used zero for unknown.
+  // Honour removal and explicit edits. Never choose between conflicting DCs.
+  const rituals = (d.spellcasting ?? []).filter(row => row.mode === "ritual");
+  if (rituals.length) {
+    const dcs = new Set(rituals.map(row => row.dc).filter(Boolean));
+    const original = template?.actor.system.spellcasting?.rituals?.dc;
+    if (dcs.size === 1) labels.ritualDC = [...dcs][0];
+    else if (!dcs.size && integer(original, 1, 100)) labels.ritualDC = original;
+    else if (dcs.size > 1) custom.push("Conflicting ritual DCs · Set one DC on the NPC sheet");
+  }
   for (const row of d.spellcasting ?? []) {
-    const text = [row.name, row.mode, row.tradition, "DC " + row.dc, "Attack " + row.attack,
+    const ritual = row.mode === "ritual";
+    const dc = ritual ? labels.ritualDC ?? row.dc : row.dc;
+    const text = [row.name, row.mode, row.tradition, ritual && !dc ? "DC unspecified" : "DC " + dc,
+      (!ritual || row.attack) && "Attack " + row.attack,
       row.slots && "Slots by rank 0+ " + row.slots.join("/")].filter(Boolean).join(" · ");
-    if (row.mode === "ritual") custom.push("Ritual plan · " + text);
-    else lines.push("Spellcasting entry · " + text);
+    if (!ritual) lines.push("Spellcasting entry · " + text);
+    else if (labels.ritualDC && !row.attack && !row.slots) lines.push("Rituals · " + text);
+    else custom.push("Ritual plan · " + text);
     for (const spell of row.spells ?? []) {
       const target = sources.matched.has(spell) ? lines : custom;
       target.push(row.name + " · Rank " + spell.rank + " · " + spell.name +
@@ -435,6 +450,7 @@ function documentFor(d, escape, labels, sources = noItems) {
       attributes: { hp: { value: currentHP(d), max: d.hp }, ac: { value: d.ac }, speed: labels.speed,
         ...labels.attributes,
         adjustment: d.adjustment === "normal" ? null : d.adjustment ?? null },
+      ...(labels.ritualDC ? {spellcasting:{rituals:{dc:labels.ritualDC}}} : {}),
       traits: { value: labels.traits }, skills: labels.skills, perception: { mod: d.perception, senses:labels.senses },
       saves: { fortitude: { value: d.fortitude }, reflex: { value: d.reflex }, will: { value: d.will } }
     }, items: npcItems(d, html, labels, sources) }
@@ -647,14 +663,15 @@ export async function createWizard(request, active, signal, review, escape, artw
   if (existing) return reuse(existing);
   if (d.kind === "item" && lookup?.ambiguous(d.name, d.item_type ?? "equipment")) return result("conflict");
   const format = text => escape(lookup && text.includes("[[") ? lookup.link(text) : text);
-  spellLabels(d, labels, sources);
+  spellLabels(d, labels, sources, template);
   const proposal = documentFor(d, format, labels, sources);
   const { type, data } = proposal;
   const preview = { name: d.name, text: [...summary(d, labels, sources), "", d.description].join("\n") };
   const visibilityPrompt = "Original public notes can be shown on the Actor sheet or kept in GM notes.";
   if (template) {
     const extra = labels.custom.map(text => "<p>" + format(text) + "</p>").join("");
-    restoreActor(data, d, template, extra);
+    const additions = restoreActor(data, d, template, extra);
+    if (additions.length) preview.text = additions.join("\n") + "\n" + preview.text;
     const note = data.system.details.publicNotes ? visibilityPrompt :
       "The wizard description stays in GM notes.";
     preview.text = "Restore native details from " + template.actor.name + " · " + template.pack +

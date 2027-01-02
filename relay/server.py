@@ -476,7 +476,7 @@ def valid_wizard(request, artwork_origin=None, *, rule_profiles=True, template_o
 
     def spell(row):
         return (shape(row, {"name", "rank"}, {"uses"}) and text(row["name"]) and integer(row["rank"], 0, 10) and
-                ("uses" not in row or integer(row["uses"], 1, 99)))
+                ("uses" not in row or integer(row["uses"], 1, 100)))
 
     def casting(row):
         return (shape(row, {"name", "mode", "dc", "attack"}, {"tradition", "slots", "spells"}) and

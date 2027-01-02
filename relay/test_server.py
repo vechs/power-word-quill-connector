@@ -769,6 +769,9 @@ class Session(RelayFixture):
         del pacifist["attacks"]
         self.assertTrue(valid_wizard({"op": "wizard", "draft": pacifist}))
         attack, action, entry = example["attacks"][0], example["actions"][0], example["spellcasting"][0]
+        for uses in (100, 101):
+            self.assertEqual(valid(spellcasting=[dict(entry, spells=[dict(name="Tide", rank=1, uses=uses)])]),
+                             uses == 100)
         primary = dict(strike="Fin", damage="50d12+100", damage_type="untyped", attack=4,
                        damage_condition="When in the water", damage_category="splash")
         self.assertTrue(valid(**primary, range_increment=60, attacks=[dict(attack, range_max=10000)]))

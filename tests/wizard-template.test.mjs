@@ -120,3 +120,102 @@ test("GM can keep original public notes private in the same creation review",asy
   assert.equal(notes.publicNotes,undefined);
   assert.equal(notes.privateNotes,actor.system.details.publicNotes);
 });
+
+test("a verified NPC supplies its own ritual DC for legacy drafts, without replacing edits",async()=>{
+  const {send,draft,written,reviews,actor}=setup();
+  actor.system.spellcasting={rituals:{dc:38}};
+  const ritual={mode:"ritual",name:"Calling",attack:0,dc:0};
+  draft.spellcasting=[ritual,{mode:"innate",name:"Magic",tradition:"arcane",dc:27,attack:18}];
+  assert.equal(await send(),"created");
+  assert.deepEqual(written[0].system.spellcasting,{rituals:{dc:38}});
+  assert.equal(written[0].items[0].system.spelldc.dc,27);
+  assert.match(reviews[0],/Calling · ritual · DC 38/);
+  assert.doesNotMatch(reviews[0]+written[0].system.details.privateNotes,/DC 0/);
+  ritual.dc=31;
+  assert.equal(await send(),"created");
+  assert.deepEqual(written[1].system.spellcasting,{rituals:{dc:31}});
+  draft.spellcasting.shift();
+  assert.equal(await send(),"created");
+  assert.equal(written[2].system.spellcasting,undefined);
+});
+
+test("conflicting ritual plans stay manual and missing DCs are never inferred from another caster",async()=>{
+  const {send,draft,written,reviews}=setup();
+  delete draft.template_origin;
+  const ritual={mode:"ritual",name:"Calling",attack:0,dc:0};
+  draft.spellcasting=[ritual];
+  assert.equal(await send(),"created");
+  assert.equal(written[0].system.spellcasting,undefined);
+  assert.match(reviews[0],/DC unspecified/);
+  ritual.dc=22;
+  draft.spellcasting.push({...ritual,name:"Test",dc:35});
+  assert.equal(await send(),"created");
+  assert.equal(written[1].system.spellcasting,undefined);
+  assert.match(reviews[1],/Conflicting ritual DCs/);
+  assert.match(written[1].system.details.privateNotes,/DC 22.*DC 35/);
+});
+
+test("special skill automation follows exact selected variants, never their order",async()=>{
+  const {send,draft,actor,written,reviews}=setup();
+  const variants=[
+    {base:17,label:"Against aquatic targets",predicate:["target:trait:aquatic"]},
+    {base:14,label:"Among the waves",predicate:[{or:["terrain:water","terrain:shore"]},
+      {not:"self:effect:drained"},{gte:["target:size",2]}]},
+    {base:12,label:"In rain",predicate:["weather:rain"]},
+  ];
+  actor.system.skills.arcana.special=structuredClone(variants);
+  draft.skill_modifiers=[variants[1],variants[0]].map(row=>({
+    name:"arcana",modifier:row.base,condition:row.label
+  }));
+  assert.equal(await send(),"created");
+  const result=written[0].system.skills.arcana.special;
+  assert.deepEqual(result,[variants[1],variants[0]]);
+  assert.notEqual(result[0].predicate,actor.system.skills.arcana.special[1].predicate);
+  assert.match(reviews[0],/Automatic skill condition · arcana · Among the waves/);
+  assert.doesNotMatch(reviews[0],/weather:rain/);
+
+  draft.skill_modifiers[0].modifier++;
+  draft.skill_modifiers[1].condition="Against enemies";
+  assert.equal(await send(),"created");
+  assert.deepEqual(written[1].system.skills.arcana.special,[
+    {base:15,label:"Among the waves"},{base:17,label:"Against enemies"}]);
+  assert.deepEqual(actor.system.skills.arcana.special,variants);
+});
+
+test("ambiguous predicates and unknown statements cannot activate conditional bonuses",async()=>{
+  const {send,draft,actor,written,reviews}=setup();
+  const row={base:12,label:"In rain",predicate:["weather:rain"]};
+  actor.system.skills.arcana.special=[row,{...row,predicate:["weather:mist"]}];
+  draft.skill_modifiers=[{name:"arcana",modifier:row.base,condition:row.label}];
+  assert.equal(await send(),"created");
+  assert.equal(written[0].system.skills.arcana.special[0].predicate,undefined);
+  actor.system.skills.arcana.special=[{...row,predicate:["weather:rain",{or:[{unknown:"never"}]}]}];
+  assert.equal(await send(),"created");
+  assert.equal(written[1].system.skills.arcana.special[0].predicate,undefined);
+  assert.match(reviews[1],/Manual skill condition/);
+
+  draft.skill_modifiers[0].predicate=["weather:rain"];
+  assert.equal(await send(),"failed");
+  assert.equal(written.length,2);
+});
+
+test("language and perception details are local review fields independent of explicit edits",async()=>{
+  const {send,draft,actor,written,reviews}=setup();
+  CONFIG.PF2E.languages={aquan:true};
+  draft.languages=["Aquan"];
+  draft.perception=14;
+  actor.system.details.languages={value:["common"],details:"plus one island language"};
+  actor.system.perception={mod:9,details:"wavesense 30 feet"};
+  assert.equal(await send(),"created");
+  assert.deepEqual(written[0].system.details.languages,{value:["aquan"],details:"plus one island language"});
+  assert.deepEqual(written[0].system.perception,{mod:14,senses:[],details:"wavesense 30 feet"});
+  assert.match(reviews[0],/Language details · plus one island language/);
+  assert.match(reviews[0],/Perception details · wavesense 30 feet/);
+
+  actor.system.details.languages.details="<p>hidden</p>";
+  actor.system.perception.details="@UUID[Item.example]";
+  assert.equal(await send(),"created");
+  assert.equal(written[1].system.details.languages.details,"");
+  assert.equal(written[1].system.perception.details,undefined);
+  assert.doesNotMatch(reviews[1],/hidden|example/);
+});

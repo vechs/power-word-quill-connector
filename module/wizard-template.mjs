@@ -63,6 +63,57 @@ export async function localTemplate(draft, active) {
   return match;
 }
 
+// A skill predicate is local PF2e data, never draft input. Restore only a
+// complete expression. A partial condition could activate the wrong bonus.
+function skillPredicate(value) {
+  let budget = 64;
+  const atom = part => typeof part === "string" && /^[a-zA-Z0-9_:-]{1,160}$/.test(part);
+  function statement(part, depth = 0) {
+    if (--budget < 0 || depth > 6) return false;
+    if (atom(part)) return true;
+    if (!part || typeof part !== "object" || Array.isArray(part)) return false;
+    const entries = Object.entries(part);
+    if (entries.length !== 1) return false;
+    const [[op, args]] = entries;
+    if (op === "not") return statement(args, depth + 1);
+    if (!Array.isArray(args) || !args.length || args.length > 16) return false;
+    if (["and","or","nand","nor","xor","iff"].includes(op)) {
+      return args.every(arg => statement(arg, depth + 1));
+    }
+    return ["eq","lt","lte","gt","gte"].includes(op) && args.length === 2 &&
+      atom(args[0]) && (atom(args[1]) || Number.isSafeInteger(args[1]));
+  }
+  return Array.isArray(value) && value.length > 0 && value.length <= 16 &&
+    value.every(part => statement(part));
+}
+
+function restoreSkill(skill, source, key, review) {
+  if (source?.note) skill.note = source.note;
+  if (!Array.isArray(source?.special)) return;
+  for (const row of skill.special ?? []) {
+    const same = other => other.label === row.label && other.base === row.base;
+    const matches = source.special.filter(same);
+    if (matches.length !== 1 || skill.special.filter(same).length !== 1) continue;
+    const predicate = matches[0].predicate;
+    if (!predicate?.length) continue;
+    if (skillPredicate(predicate)) {
+      row.predicate = structuredClone(predicate);
+      review.push("Automatic skill condition · " + key + " · " + row.label);
+    } else {
+      review.push("Manual skill condition · " + key + " · " + row.label);
+    }
+  }
+}
+
+// Language and perception notes are independent of the editable slug lists.
+function restoreDetail(target, source, label, review) {
+  const text = source?.details;
+  if (typeof text !== "string" || !text || text.length > 500 ||
+      /[<>[\]{}\p{Cc}\p{Cf}]/u.test(text)) return;
+  target.details = text;
+  review.push(label + " · " + text);
+}
+
 // Project fields that the editor does not own. Never copy identity, flags,
 // private notes, ownership, active effects, scripts or unrelated embedded items.
 export function restoreActor(data,d,template,extraNotes) {
@@ -94,10 +145,12 @@ export function restoreActor(data,d,template,extraNotes) {
   for (const [key,save] of Object.entries(target.saves)) {
     if (s.saves?.[key]?.saveDetail) save.saveDetail = s.saves[key].saveDetail;
   }
+  const review = [];
   for (const [key,skill] of Object.entries(target.skills)) {
-    const note = s.skills?.[key]?.note;
-    if (note) skill.note = note;
+    restoreSkill(skill, s.skills?.[key], key, review);
   }
+  restoreDetail(target.details.languages, s.details?.languages, "Language details", review);
+  restoreDetail(target.perception, s.perception, "Perception details", review);
   const publication = s.details?.publication;
   if (publication?.title) target.details.publication = {
     title:publication.title, license:publication.license, remaster:publication.remaster
@@ -106,6 +159,7 @@ export function restoreActor(data,d,template,extraNotes) {
     target.details.publicNotes = s.details.publicNotes;
     target.details.privateNotes = extraNotes;
   }
+  return review;
 }
 
 export function restoreToken(data,d,template,uploaded) {

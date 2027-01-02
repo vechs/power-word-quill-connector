@@ -1,3 +1,4 @@
+import { createWizard } from "../module/wizard.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture, gm, encounterWorld } from "./library-fixture.mjs";
@@ -389,4 +390,15 @@ test("large shared notices are bound to the exact sources and rendered once", as
   assert.equal(data.flags["power-word-quill-connector"].gameNotices[id],body);
   assert.equal(data.system.description.value.split("Synthetic copyright").length,2);
   assert.doesNotMatch(data.system.description.value,/\[\[/);
+});
+
+test("the PF2e 100-use spell limit is independent of slot capacity", async () => {
+  for (const uses of [100, 101]) {
+    setup();
+    const draft = {...monster, spellcasting:[{name:"Natural", mode:"innate",
+      tradition:"arcane", dc:22, attack:12, spells:[{name:"Blink",rank:4,uses}]}]};
+    const result = await createWizard({op:"wizard",draft}, () => true,
+      new AbortController().signal, async () => false, text => text);
+    assert.equal(result.status, uses === 100 ? "rejected" : "failed");
+  }
 });

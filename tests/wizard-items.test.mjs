@@ -252,3 +252,15 @@ test("opted-in live templates retain PF2e-only glossary descriptions as visible 
   assert.equal(mechanics(item,true).description,"Restored glossary text.");
   assert.deepEqual(requested,["PF2E.NPC.Abilities.Glossary.ShadowSight"]);
 });
+
+test("the live catalogue projects only a bounded numeric NPC ritual DC",()=>{
+  const save={value:6};
+  const actor={type:"npc",system:{attributes:{hp:{max:10},ac:{value:15},speed:{value:25}},
+    details:{level:{value:2}},perception:{mod:6},saves:{fortitude:save,reflex:save,will:save}}};
+  for (const dc of [undefined,0,-2,1.5,"28",101,23,100]) {
+    actor.system.spellcasting={rituals:{dc,other:"private"}};
+    const row=mechanics(actor);
+    assert.equal(row.ritual_dc,[23,100].includes(dc)?dc:undefined);
+    assert.ok(!JSON.stringify(row).includes("private"));
+  }
+});
