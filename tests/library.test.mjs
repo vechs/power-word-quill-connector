@@ -426,6 +426,12 @@ test("Monk's parent metadata cannot expose special pages or leave converted hand
   const handout = game.journal.at(-1).pages[0];
   assert.equal(handout.type, "text");
   assert.equal((await run({ op: "read", uuid })).doc.managed, true);
+  // The synthetic create call initially shares the parent's flags object.
+  handout.flags = { ...handout.flags, [MEJ]: { appendix: false } };
+  const native = (await run({ op: "read", uuid })).doc;
+  assert.equal(native.subtype, undefined);
+  assert.equal(native.managed, false);
+  assert.equal((await run({ ...draft, uuid, revision:native.revision })).code, "denied");
   handout.flags[MEJ] = { type: "event" };
   assert.equal((await run({ op: "read", uuid })).doc.managed, false);
   assert.equal((await run({ ...draft, uuid, revision })).code, "denied");
@@ -435,6 +441,75 @@ test("Monk's parent metadata cannot expose special pages or leave converted hand
   assert.equal((await other).op, "published");
   assert.equal(writes[1].pages[0].type, "text");
   assert.equal(writes[1].flags[MEJ], undefined);
+});
+
+test("native books with an empty opening page and appendix metadata work without enhanced sheets", async () => {
+  const { game, journal, run } = fixture();
+  journal.flags = { [MEJ]: { pagetype: "text", img: "private.webp" } };
+  const pages = Array.from({ length: 6 }, (_, i) => documentOf(
+    journal.uuid + ".JournalEntryPage.part" + i, "Part " + i, 2, {
+      parent: journal, type: "text", sort: i * 100000,
+      ownership: { default: -1 }, getUserLevel: () => -1,
+      text: i ? { format: 1, content: "Chapter " + i } : { format: 1 },
+      flags: i ? { [MEJ]: { appendix: false } } : {}
+    }));
+  journal.pages.splice(0, journal.pages.length, ...pages.slice().reverse());
+  const list = async () => (await run({op:"list"})).docs.filter(row => row.kind === "journal");
+  const rows = await list();
+  assert.deepEqual(rows.map(row => row.uuid), pages.map(page => page.uuid));
+  assert.ok(rows.every(row => !row.subtype && !row.managed));
+  assert.equal(journalCoverage().text, 6);
+  const input = markup(element("P", [leaf("Story")]));
+  for (const [i, page] of pages.entries()) {
+    const {doc} = await run({op:"read", uuid:page.uuid});
+    assert.equal(doc.text, i ? "Story" : "");
+    if (i) assert.equal(input(), page.text.content);
+  }
+  monk(game)["allow-player"] = false;
+  assert.deepEqual(await list(), rows);
+  const read = {op:"read", uuid:pages[1].uuid};
+  assert.equal((await run(read, 1, {sync:1, snapshot:1})).doc.text, "Story");
+  pages[1].ownership.reader = 0;
+  assert.equal((await run(read)).code, "denied");
+  assert.equal((await list()).length, 5);
+  assert.equal((await run({op:"read", uuid:pages[2].uuid})).doc.text, "Story");
+});
+
+test("appendix metadata never turns special sheets or unknown flags into native content", async () => {
+  const { game, page, journal, run } = fixture();
+  const read = {op:"read", uuid:page.uuid};
+  for (const extra of [{type:"person"}, {"sheet-settings":{}}, {unknown:true}, {appendix:"false"}]) {
+    page.flags = { [MEJ]: { appendix:false, ...extra } };
+    assert.equal((await run(read)).code, "denied");
+  }
+  page.flags = { [MEJ]: { appendix:false }, core:{sheetClass:"monks-enhanced-journal.PersonSheet"} };
+  assert.equal((await run(read)).code, "denied");
+  delete page.flags.core;
+  journal.flags = { [MEJ]: { type:"person" } };
+  assert.equal((await run(read)).code, "denied");
+  const prefs = monk(game);
+  assert.equal((await run(read)).doc.subtype, "person");
+  prefs["sheet-settings"].person = { tabs:{description:{shown:false}} };
+  assert.equal((await run(read)).code, "denied");
+});
+
+test("pasted paragraph spacing and fonts preserve prose without trusting hidden content", () => {
+  fixture();
+  const paragraph = {dir:"ltr", style:"line-height:1.38;margin-top:0pt;margin-bottom:0pt"};
+  const font = {style:"font-family:Arial,sans-serif"};
+  markup(element("P", [
+    element("SPAN", [leaf("A ship "), element("STRONG", [leaf("arrives")])], font),
+    element("BR", []), leaf("At dawn.")
+  ], paragraph),
+  element("P", [leaf("Hidden")], {...paragraph, style:paragraph.style + ";display:none"}),
+  element("SPAN", [leaf("Hidden")], {style:font.style + ";opacity:0"}),
+  element("P", [leaf("Hidden")], {style:"line-height:0"}),
+  element("SECTION", [element("P", [leaf("GM only")], paragraph)], {class:"secret"}));
+  const result = journalBody("body", false, true);
+  assert.equal(result.text, "A ship arrives\nAt dawn.");
+  assert.deepEqual(result.blocks[0].runs, [{text:"A ship "}, {text:"arrives", bold:true}]);
+  assert.equal(result.secret, "");
+  assert.equal(journalBody("body", true).secret, "GM only");
 });
 
 test("world journals preserve page order and independently authorise every read", async () => {

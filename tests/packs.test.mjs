@@ -487,6 +487,21 @@ test("v14 pack journals order inherited text pages and omit hidden siblings", as
   assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["First", "Last"]);
 });
 
+test("native compendium pages with appendix metadata keep combined and paged navigation", async () => {
+  const { add } = setup();
+  const book = add("JournalEntry", "atlas.books").addDoc("volume", "Volume");
+  book.flags = { [MEJ]: { pagetype: "text" } };
+  book.pages = [2, 1].map(i => documentOf(book.uuid + ".JournalEntryPage.p" + i, "Part " + i, 2,
+    { parent:book, type:"text", sort:i, text:{content:"Story"}, flags:{[MEJ]:{appendix:false}} }));
+  const fetch = request => inspectPack(false, request, new Set(), true, () => true, {layout:true, bookPages:true});
+  const { doc } = await fetch(read(book));
+  assert.deepEqual(doc.pages.map(i => doc.blocks[i].runs[0].text), ["Part 1", "Part 2"]);
+  const second = {...read(book), page:2};
+  assert.equal((await fetch(second)).doc.pageName, "Part 2");
+  book.pages[0].ownership.reader = 0;
+  assert.deepEqual(await fetch(second), denied);
+});
+
 test("media-only pack books keep their headings while media stays in Foundry", async () => {
   const { add } = setup();
   const book = add("JournalEntry", "atlas.books").addDoc("volume", "Volume");

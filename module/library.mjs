@@ -88,6 +88,16 @@ const tableTags = new Set("TABLE TR TH TD".split(" "));
 const dimensions = /^(?:width|height|font-size):\s*[1-9]\d*(?:\.\d+)?(?:px|pt|em|rem|%)$/;
 const colour = /^color:\s*(?:#[a-f\d]{3}(?:[a-f\d]{3})?|rgb\([0-9, ]+\))$/;
 
+// Pasted document text often carries these on every paragraph and span.
+// Accept simple layout values only. Never send CSS or load a named font.
+function pastedLayout(rule) {
+  if (/^line-height:\s*(?:normal|[1-9]\d*(?:\.\d+)?(?:px|pt|em|rem|%)?)$/.test(rule) ||
+      /^margin-(?:top|bottom):\s*(?:0|\d+(?:\.\d+)?(?:px|pt|em|rem|%))$/.test(rule)) return true;
+  if (!rule.startsWith("font-family:") || rule.length > 256) return false;
+  return rule.slice("font-family:".length).split(",").every(name =>
+    /^(?:[a-z][a-z0-9 -]*|"[a-z][a-z0-9 -]*"|'[a-z][a-z0-9 -]*')$/.test(name.trim()));
+}
+
 // Work with stored markup only. Unknown CSS, plugin wrappers and visibility
 // attributes can denote private content. Never run a sheet or enrich the HTML.
 function formatting(node, secret) {
@@ -95,6 +105,7 @@ function formatting(node, secret) {
   if (mark) style[mark] = true;
   for (const attr of node.getAttributeNames()) {
     if (["id", "start", "colspan", "rowspan"].includes(attr)) continue;
+    if (attr === "dir" && /^(?:ltr|rtl|auto)$/i.test(node.getAttribute(attr))) continue;
     if (node.tagName === "A" && linkAttrs.has(attr)) continue;
     if (tableTags.has(node.tagName) && ["border", "scope", "colwidth", "data-colwidth", "cellspacing", "cellpadding"].includes(attr)) continue;
     if (attr === "class" && (secret || (node.tagName === "A" &&
@@ -107,7 +118,7 @@ function formatting(node, secret) {
       else if (/^font-style:\s*(?:italic|oblique)$/.test(rule)) style.italic = true;
       else if (/^text-decoration:\s*underline$/.test(rule)) style.underline = true;
       else if (/^text-decoration:\s*line-through$/.test(rule)) style.strike = true;
-      else if (!(dimensions.test(rule) || colour.test(rule) || /^text-align:\s*(?:left|right|center|justify)$/.test(rule) ||
+      else if (!(dimensions.test(rule) || colour.test(rule) || pastedLayout(rule) || /^text-align:\s*(?:left|right|center|justify)$/.test(rule) ||
           (tableTags.has(node.tagName) && /^border-collapse:\s*(?:collapse|separate)$/.test(rule)))) return;
     }
   }
@@ -287,9 +298,22 @@ function recipients() {
 const MEJ = "monks-enhanced-journal";
 const DESCRIPTIONS = new Set(["journalentry", "person", "place", "poi", "organization", "quest", "event"]);
 
-function enhanced(doc) {
-  return doc?.flags?.[MEJ] !== undefined || String(doc?.type).startsWith(MEJ + ".") ||
+function enhancedSheet(doc) {
+  return String(doc?.type).startsWith(MEJ + ".") ||
     /monks-?enhanced-?journal/i.test(doc?.flags?.core?.sheetClass ?? "");
+}
+
+function enhanced(doc) {
+  return doc?.flags?.[MEJ] !== undefined || enhancedSheet(doc);
+}
+
+// Native text pages can retain this bookkeeping flag even without the
+// module installed. This exception is for reading only, never handout edits.
+function nativePage(page) {
+  if (enhancedSheet(page)) return false;
+  const flags = page.flags?.[MEJ];
+  return flags === undefined || (page.type === "text" && flags?.appendix === false &&
+    Object.keys(flags).length === 1 && Object.hasOwn(flags, "appendix"));
 }
 
 // An enhanced shop or encounter can contain a separate description tab.
@@ -303,8 +327,7 @@ const MEDIA = new Map([["image", "Image"], ["video", "Video"], ["pdf", "PDF"]]);
 function nativeBook(entry) {
   if (!enhanced(entry)) return true;
   const flags = entry.flags?.[MEJ];
-  return flags && !String(entry.type).startsWith(MEJ + ".") &&
-    !/monks-?enhanced-?journal/i.test(entry.flags?.core?.sheetClass ?? "") &&
+  return flags && !enhancedSheet(entry) &&
     (flags.pagetype === "text" || MEDIA.has(flags.pagetype)) &&
     !flags.type && !flags.subtype && !flags["sheet-settings"];
 }
@@ -331,7 +354,7 @@ function journalView(gm, live = true) {
 
   return page => {
     const entry = page.parent;
-    if (!enhanced(page) && nativeBook(entry)) {
+    if (nativePage(page) && nativeBook(entry)) {
       return page.type === "text" ||
         (MEDIA.has(page.type) && typeof page.src === "string" && page.src.trim()) ? "native" : undefined;
     }
@@ -397,7 +420,7 @@ export function journalCoverage() {
         // Explain only pages that passed both live permission checks. Never
         // report skipped sibling counts to players or disclose a media location.
         if (gm) {
-          if (enhanced(page) || !nativeBook(entry)) counts.omitted.enhanced++;
+          if (!nativePage(page) || !nativeBook(entry)) counts.omitted.enhanced++;
           else if (MEDIA.has(page.type)) counts.omitted.missingMedia++;
           else counts.omitted.unsupported++;
         }
