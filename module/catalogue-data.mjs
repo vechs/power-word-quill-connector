@@ -1,5 +1,6 @@
 // Snapshot unadjusted v14 mechanical inputs only. Replace embedded spell IDs
 // with local ordinals before serialisation. No raw flags, links or art.
+import { ruleProfile } from "./wizard-items.mjs";
 import { identified, enrich } from "./library.mjs";
 function scalar(v) {
   if (typeof v==="number" || typeof v==="boolean" || v===null) return v;
@@ -9,6 +10,18 @@ function scalar(v) {
 function pick(obj,keys) {
   return Object.fromEntries(keys.split(" ").filter(k=>obj?.[k]!=null).map(k=>[k,scalar(obj[k])]));
 }
+// Preserve only the visible save and literal difficulty. Never forward the
+// enricher, evaluate dynamic values, or expose visibility-restricted checks.
+function publicLabel(_match,kind,body,caption) {
+  if (caption) return caption;
+  if (kind!=="Check") return "";
+  const [save,...options]=body.split("|");
+  if (!["will","fortitude","reflex"].includes(save)) return "";
+  const dc=options.filter(o=>/^dc:[1-9][0-9]{0,2}$/.test(o));
+  if (dc.length!==1 || options.some(o=>o!==dc[0] &&
+    (!/^options:[a-z0-9:,_-]+$/.test(o) || /secret|hidden|private/.test(o)))) return "";
+  return "DC "+dc[0].slice(3)+" "+save[0].toUpperCase()+save.slice(1);
+}
 function prose(raw,limit) {
   if (!raw || typeof raw!=="string" || raw.length>64000) return "";
   // Inert template, never inserted in the application.
@@ -16,7 +29,7 @@ function prose(raw,limit) {
   root.innerHTML=raw;
   for (const e of root.content.querySelectorAll("script,style,iframe,template,svg,object,[hidden],[data-visibility],[data-secret],[style],.secret,.gm-only,.gm-notes,.hidden")) e.remove();
   for (const e of root.content.querySelectorAll("p,li,br,div")) e.after(" ");
-  const text=root.content.textContent.replace(/@\w+\[[^\]]*\](?:\{([^{}]*)\})?/g,"$1")
+  const text=root.content.textContent.replace(/@(\w+)\[([^\]]*)\](?:\{([^{}]*)\})?/g,publicLabel)
     .replace(/\[\[.*?\]\]/gs,"").replace(/\s+/g," ").trim();
   return enrich.test(text)||/[<>{}]|Compendium\.|https?:|data:|javascript:/i.test(text)?"":Array.from(text).slice(0,limit).join("");
 }
@@ -27,7 +40,11 @@ function exact(obj,keys) {
 function rules(data) {
   if (!data?.length) return;
   if (!Array.isArray(data)||data.length>32) return [{unsupported:true}];
-  return data.map(({predicate,...rule})=>{
+  return data.map(raw=>{
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {unsupported:true};
+    const profile=ruleProfile(raw);
+    if (profile!==undefined) return profile ?? {unsupported:true};
+    const {predicate,...rule}=raw;
     const result=exact(rule,"key selector type value domain option diceNumber dieSize damageType");
     for (const key of ["selector","type"]) if (Array.isArray(rule[key])&&rule[key].length===1) result[key]=scalar(rule[key][0]);
     if (predicate!==undefined) {

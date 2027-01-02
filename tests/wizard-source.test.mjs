@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { createWizard } from "../module/wizard.mjs";
 import { fixture, gm, documentOf } from "./library-fixture.mjs";
 
@@ -55,7 +56,7 @@ function spellPack(root) {
   return { pack, loaded };
 }
 
-test("cached v14 Mythic Lich keeps its description, 26 spells and 28 prepared placements", { skip }, async () => {
+test("cached v14 Mythic Lich keeps its description, projected rules, 26 spells and 28 prepared placements", { skip }, async () => {
   const root = join(source, "packs", "pf2e");
   const npc = read(join(root, "war-of-immortals-bestiary", "mythic-lich.json"));
   const original = npc.items.filter(i => i.type === "spell");
@@ -90,6 +91,22 @@ test("cached v14 Mythic Lich keeps its description, 26 spells and 28 prepared pl
   assert.equal(reviews, 1);
   assert.equal(writes, 1);
   assert.ok(actor.system.details.privateNotes.includes(escape(draft.description)), "Description did not survive export");
+
+  // Older caches carry just the modifier. As soon as the index emits any
+  // extended profile, require all five to survive on their original features.
+  const profiles = draft.passives.some(p => p.rules?.some(r => r.key !== "FlatModifier"));
+  const count = profiles ? 6 : 1;
+  const passives = npc.items.filter(i => i.type === "action" && i.system.rules?.length &&
+    (profiles || i.system.rules.some(r => r.key === "FlatModifier")));
+  const created = actor.items.filter(i => i.type === "action" && i.system.rules?.length);
+  assert.equal(passives.flatMap(i => i.system.rules).length, count);
+  assert.equal(created.flatMap(i => i.system.rules).length, count);
+  const normalise = rules => rules?.map(r => r.key === "FlatModifier" &&
+    Array.isArray(r.selector) && r.selector.length === 1 ? {...r, selector:r.selector[0]} : r);
+  assert.ok(passives.every(i => {
+    const item = created.find(c => c.name === i.name);
+    return item && isDeepStrictEqual(normalise(i.system.rules), normalise(item.system.rules));
+  }), "Exported Rule Elements differ from their native v14 features");
 
   const spells = actor.items.filter(i => i.type === "spell");
   const entries = actor.items.filter(i => i.type === "spellcastingEntry");

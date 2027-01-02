@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { mechanics } from "../module/catalogue-data.mjs";
 import { fixture, documentOf, gm } from "./library-fixture.mjs";
 import { createWizard } from "../module/wizard.mjs";
 
@@ -149,4 +151,88 @@ test("report a partial receipt if a creation hook breaks an embedded spell refer
   const spellcasting = [{name:"Light",mode:"prepared",dc:10,attack:3,tradition:"arcane",
     slots:[0,1],spells:[{name:"Spark",rank:1,uses:1}]}];
   assert.equal((await send({...monster,spellcasting})).status,"partial");
+});
+
+const profiles = JSON.parse(readFileSync(new URL("./pf2e-rule-profiles.json", import.meta.url)));
+
+test("native profiles survive live selection, GM review and export without reusable source items", async () => {
+  const {send, writes, previews} = setup();
+  const passives = profiles.passives.map(p => {
+    const source = {type:"action", name:p.name, system:{rules:p.rules}};
+    const projected = mechanics(source);
+    assert.deepEqual(projected.rules, p.rules);
+    assert.equal(projected.description, "");
+    return {...p, rules:projected.rules};
+  });
+  assert.equal((await send({...profiles, passives})).status, "created");
+  assert.deepEqual(writes[0].data.items.map(i => i.system.rules), profiles.passives.map(p => p.rules));
+  assert.match(previews[0], /frightful-presence · 60 ft · emotion, fear, mental/);
+  assert.match(previews[0], /reflex · one-degree-better/);
+  assert.match(previews[0], /system.attributes.hp.negativeHealing · override · true/);
+  assert.match(previews[0], /physical · 10 · except magical bludgeoning/);
+});
+
+test("unrecognised nested or conditional profiles remain unsupported and cannot reach review", async () => {
+  const {send, writes, previews} = setup();
+  const [aura, will, reflex, healing, resistance] = profiles.passives.flatMap(p => p.rules);
+  for (const rule of [
+    ...[aura, will, reflex, healing, resistance].map(r => ({...r, predicate:["self:lit"]})),
+    {...aura, radius:241}, {...aura, traits:[]}, {...aura, effects:[{}]},
+    {...will, selector:"ac"}, {...will, adjustment:{...will.adjustment, failure:"one-degree-worse"}},
+    {...healing, value:1}, {...healing, path:"system.attributes.hp.max"},
+    {...resistance, value:51}, {...resistance, exceptions:[]},
+    {...resistance, exceptions:[{...resistance.exceptions[0], definition:["item:magical"]}]}
+  ]) {
+    const rules = [rule];
+    assert.deepEqual(mechanics({type:"action", system:{rules}}).rules, [{unsupported:true}]);
+    assert.equal((await send({...profiles, passives:[{...profiles.passives[0], rules}]})).status, "failed");
+  }
+  assert.equal(previews.length, 0);
+  assert.equal(writes.length, 0);
+});
+
+test("a zero-radius compendium placeholder cannot duplicate the reviewed aura", async () => {
+  const {add, send, writes} = setup();
+  const [dread] = profiles.passives;
+  const placeholder = {...dread.rules[0], radius:0};
+  const other = {...placeholder, slug:"different-aura"};
+  const source = add("wave", dread.name, "action", {rules:[placeholder, other]});
+  assert.equal((await send({...profiles, passives:[dread]})).status, "created");
+  assert.deepEqual(writes[0].data.items[0].system.rules, [...dread.rules, other]);
+  assert.deepEqual(source.system.rules, [placeholder, other]);
+});
+
+test("reusing native passives keeps separate defaults without resetting reviewed profiles", async () => {
+  const {add, send, writes, previews} = setup();
+  const [dread, saves, shell] = profiles.passives;
+  const aura = {...dread.rules[0], radius:15};
+  const inherited = {key:"RollOption", domain:"all", option:"night", predicate:["self:dark"]};
+  const source = add("wave", dread.name, "action", {rules:[aura, inherited], traits:{value:["fear"]}});
+  add("tide", saves.name, "action", {rules:[saves.rules[1]]});
+  add("shell", shell.name, "action", {rules:[shell.rules[0], {...shell.rules[1], value:2}],
+    description:{value:"<p>@Localize[Fixture.Shell]</p>"}});
+  assert.equal((await send({...profiles, passives:[dread, saves, {...shell, description:""}]})).status, "created");
+  const [wave, tide, midnight] = writes[0].data.items;
+  assert.deepEqual(wave.system.rules, [...dread.rules, inherited]);
+  assert.deepEqual(wave.system.traits, {value:["fear"]});
+  assert.deepEqual(source.system.rules, [aura, inherited]);
+  assert.deepEqual(tide.system.rules, saves.rules);
+  assert.deepEqual(midnight.system.rules, shell.rules);
+  assert.equal(midnight.system.description.value, "<p>@Localize[Fixture.Shell]</p>");
+  assert.match(previews[0], /Additional native rules · Dread tide · 1/);
+});
+
+test("opted-in catalogue text retains literal save DCs without the native check or hidden options", () => {
+  setup();
+  const textContent = [
+    "60 feet. @Check[will|dc:29|options:area-effect,inflicts:frightened]",
+    "@Check[reflex|dc:17]", "@Check[fortitude|dc:31]",
+    "@Check[will|dc:20]{Custom}", "@Check[will|dc:19|visibility:gm]",
+    "@Check[reflex|dc:18|options:secret]", "@Check[will|dc:18|dc:21]",
+    "@Check[fortitude|dc:@actor.level]", "@Localize[Fixture.Shell]"
+  ].join(" ");
+  document.createElement = () => ({content:{querySelectorAll:()=>[], textContent}});
+  const item = {type:"action", system:{description:{value:textContent}}};
+  assert.equal(mechanics(item).description, "");
+  assert.equal(mechanics(item, true).description, "60 feet. DC 29 Will DC 17 Reflex DC 31 Fortitude Custom");
 });

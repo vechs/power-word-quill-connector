@@ -219,7 +219,7 @@ test("only an active full PF2e GM advertises a connector version to a negotiatin
     if (role === 4 && system === "pf2e") assert.match(host.dialog().content, /Connect the active GM/);
     const ws = host.sockets[0];
     ws.onopen();
-    ws.onmessage({data:JSON.stringify({ready:true, library:2, wizard, ...(art ? {wizardGrant:true,wizardArtwork:1} : {})})});
+    ws.onmessage({data:JSON.stringify({ready:true, library:2, wizard, ...(art ? {wizardGrant:true,wizardArtwork:1,wizardRuleProfiles:1} : {})})});
     const hints = host.dialog().content;
     if (role === 3) assert.doesNotMatch(hints, /Wizard review/);
     else if (system === "dnd5e") assert.match(hints, /manual drafts/);
@@ -227,7 +227,7 @@ test("only an active full PF2e GM advertises a connector version to a negotiatin
     else if (art) assert.match(hints, /Signed Wizard review connected/);
     else assert.match(hints, /has not enabled signed Wizard review/);
     assert.deepEqual(ws.sent.slice(1).map(s => JSON.parse(s)).filter(x => x.wizard),
-      expected ? [{wizard:1,connector:"1.2.3", ...(art ? {wizardArtwork:1} : {})}] : []);
+      expected ? [{wizard:1,connector:"1.2.3", ...(art ? {wizardArtwork:1,wizardRuleProfiles:1} : {})}] : []);
     host.hooks.pagehide();
   }
 });

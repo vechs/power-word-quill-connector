@@ -31,8 +31,8 @@ EVENT = {"id": "roll1", "user": "Archie", "token": "Kelemvor", "kind": "hero_poi
          "text": "Reroll with Hero Point · 15", "total": 15}
 
 
-def mechanics_fixture():
-    return json.loads((Path(__file__).resolve().parents[1] / "tests" / "pf2e-mechanics.json").read_text())
+def mechanics_fixture(name="pf2e-mechanics"):
+    return json.loads((Path(__file__).resolve().parents[1] / "tests" / f"{name}.json").read_text())
 
 
 def member(user, token, world="game"):
@@ -496,6 +496,50 @@ class Session(RelayFixture):
                                     chunk=json.dumps(dict(op="result",status="created")), last=True))
             self.assertEqual((await client.receive_json(timeout=2))["status"],"created")
 
+    async def test_signed_wizard_rule_profiles(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1})
+        command = dict(op="wizard", draft=mechanics_fixture("pf2e-rule-profiles"))
+        payload = json.dumps(command)
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            self.assertIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
+            await client.send_str(payload)
+            envelope = await gm.receive_json(timeout=2)
+            self.assertEqual(envelope["request"], command)
+            await gm.send_json(dict(library=2, wizardGrant=1, session=envelope["session"],
+                                    chunk=json.dumps(dict(op="result", status="created")), last=True))
+            self.assertEqual((await client.receive_json(timeout=2))["status"], "created")
+
+    async def test_signed_wizard_rule_profiles_require_live_support(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3"})
+        payload = json.dumps(dict(op="wizard", draft=mechanics_fixture("pf2e-rule-profiles")))
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json(self.signed(payload))
+            self.assertNotIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
+            await client.send_str(payload)
+            self.assertEqual((await client.receive_json(timeout=2))["status"], "failed")
+
+    def test_wizard_rule_profiles_are_exact(self):
+        draft = mechanics_fixture("pf2e-rule-profiles")
+        def accepts(rule):
+            passive = dict(draft["passives"][0], rules=[rule])
+            return valid_wizard(dict(op="wizard", draft=dict(draft, passives=[passive])))
+
+        aura, will, reflex, healing, resistance = [r for p in draft["passives"] for r in p["rules"]]
+        for rule in (aura, will, reflex, healing, resistance, dict(will, selector="fortitude"),
+                     dict(aura, radius=240), dict(resistance, value=50)):
+            self.assertTrue(accepts(rule))
+            self.assertFalse(accepts(dict(rule, predicate=["self:lit"])))
+            self.assertFalse(accepts(dict(rule, extra=True)))
+        for invalid in (dict(aura, radius=True), dict(aura, radius=241), dict(aura, traits=[]),
+                        dict(aura, effects=[{}]), dict(will, selector="ac"), dict(will, adjustment={}),
+                        dict(healing, path="system.attributes.hp.max"), dict(healing, value=1),
+                        dict(resistance, value=51), dict(resistance, exceptions=[]),
+                        dict(resistance, exceptions=[dict(resistance["exceptions"][0], definition=[])])):
+            self.assertFalse(accepts(invalid))
+
     async def test_signed_wizard_large_shared_notice(self):
         gm = await self.roster()
         await gm.send_json({"wizard":1,"connector":"1.2.3","wizardNotices":1})
@@ -574,6 +618,22 @@ class Session(RelayFixture):
             self.assertEqual((await gm.receive_json(timeout=2))["wizardGrant"],1)
             await gm.close()
             self.assertEqual((await client.receive(timeout=2)).data,1008)
+
+    async def test_browser_wizard_rule_profiles_via_gm_library(self):
+        gm = await self.roster()
+        await gm.send_json({"wizard":1, "connector":"1.2.3", "wizardRuleProfiles":1})
+        verifier = sha256(f"pwq-library-v2:game:gm:{THREE}".encode()).hexdigest()
+        await gm.send_json({"library":2, "enable":verifier})
+        async with self.client.ws_connect("/v2/browser-wizard", origin=PORTAL) as client:
+            await client.send_json({"world":"game", "token":THREE})
+            self.assertIn("wizard_rule_profiles", (await client.receive_json(timeout=2))["features"])
+            command = dict(op="wizard", draft=mechanics_fixture("pf2e-rule-profiles"))
+            await client.send_json(command)
+            envelope = await gm.receive_json(timeout=2)
+            self.assertEqual(envelope["request"], command)
+            await gm.send_json(dict(library=2, session=envelope["session"],
+                                    chunk=json.dumps(dict(op="result", status="created")), last=True))
+            self.assertEqual((await client.receive_json(timeout=2))["status"], "created")
 
     async def test_wizard_version_negotiation(self):
         gm = await self.roster()

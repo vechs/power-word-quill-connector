@@ -1,6 +1,6 @@
 import { validArtwork, downloadArtwork, uploadArtwork, tokenizer, matchArtwork } from "./wizard-art.mjs";
 import { wizardLookup, worldMatch, validWiki } from "./wizard-lookup.mjs";
-import { resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
+import { ruleProfile, resolveItems, noItems, embedded, attachSpells, spellReceipt, spellsIntact } from "./wizard-items.mjs";
 import { currentFolder, exportFolder, inFolder, refreshExports } from "./exports.mjs";
 import { createEncounter, enhancedEncounter, privateDocument } from "./encounter.mjs";
 import { placementOptions } from "./staging.mjs";
@@ -32,6 +32,8 @@ const slug = text => plain(text) && /^[a-z0-9][a-z0-9:_-]*$/.test(text);
 
 function validRule(r) {
   if (!r || !optionalList(r, "predicate", 16, slug)) return false;
+  const profile = ruleProfile(r);
+  if (profile !== undefined) return !!profile;
   const shape = (...fields) => exact(r, ["key", ...fields], ["predicate"]);
   if (r.key === "RollOption") {
     return shape("domain", "option") && ["all", "attack-roll", "damage", "skill-check"].includes(r.domain) &&
@@ -270,7 +272,9 @@ function currentHP({ hp, level, adjustment }) {
 
 function ruleSummary(feature) {
   return (feature.rules ?? []).map(r =>
-    "  Rule · " + [r.key, r.selector, r.type, r.value, r.domain, r.option, r.diceNumber, r.dieSize, r.damageType,
+    "  Rule · " + [r.key, r.selector, r.type, r.slug, r.radius && r.radius + " ft", r.traits?.join(", "),
+      r.adjustment?.all, r.path, r.mode, r.value, r.exceptions && "except magical bludgeoning",
+      r.domain, r.option, r.diceNumber, r.dieSize, r.damageType,
       r.predicate && "When all · " + r.predicate.join(" AND ")].filter(v => v !== undefined).join(" · "));
 }
 
@@ -327,6 +331,8 @@ function summary(d, labels, sources = noItems) {
 function ruleFields(feature) {
   if (!feature.rules) return {};
   return { rules: feature.rules.map(r => {
+    const profile = ruleProfile(r);
+    if (profile) return profile;
     const { key, type, selector, value } = r;
     const fields = r.predicate ? { key, predicate:[...r.predicate] } : { key };
     if (key === "RollOption") return { ...fields, domain:r.domain, option:r.option };

@@ -1,0 +1,15 @@
+{
+  "name":"Twilight ray","kind":"monster","system":"pf2e","description":"Glides beneath the waves.",
+  "level":4,"hp":52,"ac":20,"speed":15,"fortitude":8,"will":8,"reflex":10,"perception":9,
+  "passives":[
+    {"name":"Dread tide","description":"Its ripples inspire dread.","rules":[
+      {"key":"Aura","radius":60,"slug":"frightful-presence","traits":["emotion","fear","mental"]}]},
+    {"name":"Tidal resilience","description":"The ray turns aside danger.","rules":[
+      {"key":"AdjustDegreeOfSuccess","selector":"will","adjustment":{"all":"one-degree-better"}},
+      {"key":"AdjustDegreeOfSuccess","selector":"reflex","adjustment":{"all":"one-degree-better"}}]},
+    {"name":"Midnight shell","description":"Its shell draws power from the deep.","rules":[
+      {"key":"ActiveEffectLike","mode":"override","path":"system.attributes.hp.negativeHealing","value":true},
+      {"key":"Resistance","type":"physical","value":10,"exceptions":[
+        {"definition":["item:magical","damage:type:bludgeoning"],"label":"PF2E.IWR.Custom.MagicalBludgeoning"}]}]}
+  ]
+}

@@ -3,6 +3,38 @@
 const gear = ["equipment", "weapon", "armor", "shield", "consumable", "backpack", "treasure", "book", "ammunition"];
 export const noItems = { matched:new Map(), spells:new Map(), lines:[] };
 
+// Match a fixed profile in either direction without copying arbitrary nested
+// fields. Native JSON key order varies, but array order and types matter.
+function matches(value, pattern) {
+  if (!pattern || typeof pattern !== "object") return value === pattern;
+  return value && typeof value === "object" && Array.isArray(value) === Array.isArray(pattern) &&
+    (!Array.isArray(pattern) || value.length === pattern.length) &&
+    Object.keys(value).length === Object.keys(pattern).length &&
+    Object.keys(pattern).every(k => Object.hasOwn(value, k) && matches(value[k], pattern[k]));
+}
+
+// undefined delegates to the ordinary rules. null means this profile has
+// unsupported details and must never be flattened into a simpler rule.
+export function ruleProfile(rule) {
+  const key = rule?.key;
+  let profile;
+  if (key === "Aura") {
+    if (!Number.isInteger(rule.radius) || rule.radius < 1 || rule.radius > 240) return null;
+    profile = {key, radius:rule.radius, slug:"frightful-presence", traits:["emotion","fear","mental"]};
+  } else if (key === "AdjustDegreeOfSuccess") {
+    if (!["fortitude", "reflex", "will"].includes(rule.selector)) return null;
+    profile = {key, selector:rule.selector, adjustment:{all:"one-degree-better"}};
+  } else if (key === "ActiveEffectLike") {
+    profile = {key, mode:"override", path:"system.attributes.hp.negativeHealing", value:true};
+  } else if (key === "Resistance" && rule.type === "physical") {
+    if (!Number.isInteger(rule.value) || rule.value < 1 || rule.value > 50) return null;
+    profile = {key, type:"physical", value:rule.value, exceptions:[{
+      definition:["item:magical","damage:type:bludgeoning"], label:"PF2E.IWR.Custom.MagicalBludgeoning"
+    }]};
+  } else return undefined;
+  return matches(rule, profile) ? profile : null;
+}
+
 function snapshot(doc) {
   const raw = doc.toObject();
   // Keep native PF2e mechanics, not a source document's identity, permissions,
@@ -18,6 +50,23 @@ function snapshot(doc) {
   return source;
 }
 
+// The same native item can provide defaults shared by many creatures. Keep
+// other rules from that item, but let the reviewed radius, resistance and
+// individual save profiles supersede their defaults exactly once.
+function inheritedRules(native, reviewed) {
+  const profiles = reviewed.map(ruleProfile).filter(Boolean);
+  if (!profiles.length) return [];
+  return native.filter(rule => {
+    // A generic compendium Frightful Presence can have a zero-radius
+    // placeholder. Replace only the exact placeholder for the reviewed aura.
+    if (rule?.key === "Aura" && rule.radius === 0 &&
+        profiles.some(p => p.key === "Aura" && matches(rule, {...p, radius:0}))) return false;
+    const profile = ruleProfile(rule);
+    if (profile) return !profiles.some(p => p.key === profile.key && p.selector === profile.selector);
+    return !reviewed.some(r => matches(rule, r));
+  });
+}
+
 // Keep the reviewed values (e.g. NPC damage or reaction cost), while carrying
 // over uncaptured mechanics such as attack effects, traits and system rules.
 export function embedded(base, author, sources) {
@@ -25,6 +74,13 @@ export function embedded(base, author, sources) {
   if (!item) return base;
   const original = item.system;
   const system = { ...original, ...base.system };
+  if (Array.isArray(original.rules) && base.system.rules) {
+    const kept = inheritedRules(original.rules, base.system.rules);
+    if (kept.length) {
+      system.rules = [...base.system.rules, ...kept];
+      sources.lines.push("Additional native rules · " + base.name + " · " + kept.length);
+    }
+  }
   if (base.type === "effect" && original.duration) system.duration = original.duration;
   if (base.type === "melee") {
     if (!base.system.range) delete system.range;
