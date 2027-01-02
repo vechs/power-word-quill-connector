@@ -113,14 +113,16 @@ export function embedded(base, author, sources) {
     }
   } else if (native) {
     applyNative(author, item, system, sources.native);
-  } else if (!author.description || author.description.endsWith("…")) {
+  } else if (!sources.fromTemplate && (!author.description || author.description.endsWith("…"))) {
     if (original.description?.value) system.description = original.description;
   }
   return { ...item, name:base.name, system };
 }
 
 export async function resolveItems(d, attacks, lookup, template, validRule) {
-  const sources = { matched:new Map(), spells:new Map(), lines:[] };
+  // A template fallback may find an unrelated namesake. Neither a cleared
+  // field nor a trailing ellipsis authorises overwriting the editor body.
+  const sources = { matched:new Map(), spells:new Map(), lines:[], fromTemplate:!!d.template_origin };
   if (template) {
     sources.native = selectNative(d, attacks, template, sources);
     sources.native.validRule = validRule;

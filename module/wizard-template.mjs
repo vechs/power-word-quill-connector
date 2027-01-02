@@ -1,6 +1,7 @@
 // Resolve only a local, installed PF2e system NPC. A draft cannot choose a UUID,
 // supply executable fields, pull in a world Actor or bypass the GM review.
 import { fullGM } from "./library.mjs";
+import { sharesDescriptions } from "./catalogue.mjs";
 
 const readable = doc => doc?.visible === true &&
   doc.testUserPermission?.(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER) === true;
@@ -18,14 +19,23 @@ async function unchangedText(draft) {
   const original = new Set(draft.template_origin.text), matches = new Set();
   const groups = ["actions","passives","items","effects"];
   const keys = [textKey("monster",draft), ...groups.flatMap(g =>
-    (draft[g] ?? []).filter(p => p.description).map(p => textKey(g,p)))];
+    (draft[g] ?? []).filter(p => p.description || g === "passives").map(p => textKey(g,p)))];
   const encoder = new TextEncoder();
   if (original.size) await Promise.all(keys.map(async key => {
     const bytes = await crypto.subtle.digest("SHA-256",encoder.encode(key));
     const hash = Array.from(new Uint8Array(bytes),b => b.toString(16).padStart(2,"0")).join("");
     if (original.has(hash)) matches.add(key);
   }));
-  return (group, part) => !!part.description && matches.has(textKey(group,part));
+  return (group, part) => matches.has(textKey(group,part));
+}
+
+// A public, uncaptioned link can project to an empty field. Only restore
+// literal PF2e Item links from the installed system. Never treat arbitrary
+// failed parsing (including hidden sections) as a blank description.
+function linksOnly(raw) {
+  if (typeof raw !== "string" || raw.length > 64000) return false;
+  const text = raw.replace(/<\/?(?:p|em|strong)>|<br\s*\/?>/gi, "").trim();
+  return text.length > 0 && !text.replace(/@UUID\[Compendium\.pf2e\.[\w-]+\.Item\.[A-Za-z0-9]{16}\]/g, "").trim();
 }
 
 export async function localTemplate(draft, active) {
@@ -59,7 +69,20 @@ export async function localTemplate(draft, active) {
     if (match) return; // Ambiguity must never resolve by iteration order.
     match = {actor, current:valid, pack:pack.collection, source:pack.getUuid?.(id)};
   }
-  if (match) match.unchanged = await unchangedText(draft);
+  if (match) {
+    const unchanged = await unchangedText(draft);
+    const valid = match.current;
+    let requiresSharing = false;
+    match.unchanged = (group, part, original) => {
+      if (!unchanged(group, part)) return false;
+      if (part.description) return true;
+      if (group !== "passives" || !linksOnly(original?.system.description?.value) ||
+          !sharesDescriptions(match.pack)) return false;
+      requiresSharing = true;
+      return true;
+    };
+    match.current = () => valid() && (!requiresSharing || sharesDescriptions(match.pack));
+  }
   return match;
 }
 

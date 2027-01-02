@@ -38,6 +38,16 @@ function setup() {
   return { add, send, writes, previews };
 }
 
+test("a fallback item with the same name never replaces a template text edit", async () => {
+  const {add, send, writes} = setup();
+  add("guide", "Guide", "action", {description:{value:"Unrelated world description"}});
+  for (const description of ["", "Wait…"]) {
+    const draft = {...monster, template_origin:{name:"Missing",text:[]}, passives:[{name:"Guide",description}]};
+    assert.equal((await send(draft)).status, "created");
+    assert.equal(writes.at(-1).data.items[0].system.description.value, "<p>" + description + "</p>");
+  }
+});
+
 test("monster uses local equipment, effects, attacks and actions with reviewed edits and inert fallback", async () => {
   const { add, send, writes, previews } = setup();
   const sword = add("sword","Blade","weapon",{containerId:"private",damage:{die:"d8"},description:{value:"Steel",gm:"Private"}});

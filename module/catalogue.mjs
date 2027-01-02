@@ -20,6 +20,14 @@ function preferences() {
   return { ids: new Set(Array.isArray(value?.ids) ? value.ids : []), prose: value?.prose === true };
 }
 
+// Recheck local sharing when a passive can only be represented in Foundry.
+// The wizard's text digests record edits, never authorisation.
+export function sharesDescriptions(collection) {
+  if (!game.settings?.get) return false;
+  const {ids, prose} = preferences();
+  return prose && ids.has(collection);
+}
+
 function available() {
   if (!fullGM() || game.system?.id !== "pf2e") return [];
   const sources = [];
@@ -262,7 +270,10 @@ export class Catalogue {
     this.check(state);
     if (this.version!==version || doc?.id!==id || !catalogueDocument(doc) ||
         doc.type!==row.subtype || clean(doc.name)!==row.title || (src.pack && doc.pack!==src.id)) throw Error();
-    return {source:mechanics(doc.toObject(true),state.prose)};
+    const answer = {source:mechanics(doc.toObject(true),state.prose)};
+    if (state.prose && doc.type==="npc" && src.pack?.metadata?.packageType==="system" &&
+        src.pack.metadata.packageName==="pf2e") answer.public_descriptions = true;
+    return answer;
   }
   async handle({nonce,request}) {
     let text='{"unavailable":true}';

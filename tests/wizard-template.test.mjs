@@ -35,6 +35,62 @@ function setup() {
   return {send,draft,pack,doc,written,reviews,actor};
 }
 
+const digest = (...fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+const link = "@UUID[Compendium.pf2e.test.Item.1234567890ABCDEF]";
+
+function blankPassive(value = "<p>" + link + "</p>") {
+  const f = setup();
+  const settings = {ids:[f.pack.collection], prose:true};
+  game.settings = {get:() => settings};
+  f.actor.items.push({type:"action", name:"Ward", system:{actionType:{value:"passive"},
+    description:{value,gm:"private"}}});
+  f.draft.passives = [{name:"Ward",description:""}];
+  f.draft.template_origin.text.push(digest("passives","Ward",""));
+  return {...f,settings};
+}
+
+test("link-only passive requires an opted-in read, current source and active GM approval", async()=>{
+  const f = blankPassive();
+  assert.equal(await f.send(),"created");
+  assert.deepEqual(f.written[0].items[0].system.description,{value:"<p>" + link + "</p>"});
+  assert.match(f.reviews[0],/Restore original Item links · Ward/);
+  assert.ok(!f.reviews[0].includes(link));
+  const pending = blankPassive();
+  assert.equal(await pending.send(()=>{pending.settings.prose=false;return true;}),"conflict");
+  assert.equal(pending.written.length,0);
+});
+
+test("empty fields cannot restore cleared, unshared, hidden, unsafe or ambiguous descriptions", async()=>{
+  for (const change of [
+    f=>f.settings.prose=false, f=>f.settings.ids=[],
+    f=>f.draft.template_origin.text=[digest("passives","Ward","Before edit")],
+    f=>f.actor.items.push(structuredClone(f.actor.items[0])),
+    ...["Visible text", "<p hidden>"+link+"</p>", "<script>"+link+"</script>",
+      "@UUID[Actor.1234567890ABCDEF]", "@UUID[Compendium.pf2e.test.Macro.1234567890ABCDEF]"]
+      .map(body=>f=>f.actor.items[0].system.description.value=body)
+  ]){
+    const f=blankPassive();
+    change(f);
+    assert.equal(await f.send(),"created");
+    assert.deepEqual(f.written[0].items[0].system.description,{value:"<p></p>"});
+    assert.doesNotMatch(f.reviews[0],/Restore original Item links/);
+  }
+});
+
+test("an edited trigger and requirements keep the verified rich body, but a text edit wins", async()=>{
+  for (const edited of [false,true]) {
+    const {actor,draft,send,written}=setup();
+    const rich="<p><strong>Strike</strong> " + link + " @Damage[10[healing]]{10 HP}</p>";
+    const description=edited?"New strike…":"Strike 10 HP";
+    actor.items.push({type:"action",name:"Tide",system:{actionType:{value:"reaction"},description:{value:rich,gm:"private"}}});
+    draft.actions=[{name:"Tide",description,cost:"reaction",trigger:"Storm",requirements:"Sea"}];
+    draft.template_origin.text.push(digest("actions","Tide","Strike 10 HP"));
+    assert.equal(await send(),"created");
+    assert.deepEqual(written[0].items[0].system.description,
+      {value:"<p>Trigger · Storm</p><p>Requirements · Sea</p>"+(edited?"<p>New strike…</p>":rich)});
+  }
+});
+
 test("native system data stays local to GM review and respects the edited base",async()=>{
   const {send,written,reviews,actor}=setup();
   assert.equal(await send(),"created");

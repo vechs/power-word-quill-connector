@@ -863,7 +863,9 @@ test("Configure Compendiums persists GM choices and invalidates old reads withou
   const [row] = (await c.query(q)).templates;
   assert.equal(row.title, "Frog");
   const read = {...q, op:"read", ...row};
-  assert.equal((await c.query(read)).source.description, "");
+  const off = await c.query(read);
+  assert.equal(off.source.description, "");
+  assert.equal(off.public_descriptions, undefined);
   const pending = Promise.withResolvers();
   const getDocument = pack.getDocument;
   pack.getDocument = async id => { await pending.promise; return getDocument(id); };
@@ -879,7 +881,12 @@ test("Configure Compendiums persists GM choices and invalidates old reads withou
   q.lease = (await reconnected.query({op:"open",scope})).lease;
   const [fresh] = (await reconnected.query(q)).templates;
   document.createElement = () => ({content:{querySelectorAll:() => [], textContent: "Marsh dweller."}});
-  assert.equal((await reconnected.query({...q, op:"read", ...fresh})).source.description, "Marsh dweller.");
+  const readFresh = () => reconnected.query({...q, op:"read", ...fresh});
+  const moduleRead = await readFresh();
+  assert.equal(moduleRead.source.description, "Marsh dweller.");
+  assert.equal(moduleRead.public_descriptions, undefined);
+  pack.metadata = {packageType:"system", packageName:"pf2e"};
+  assert.equal((await readFresh()).public_descriptions, true);
   game.users.activeGM = undefined;
   await assert.rejects(reconnected.query(q));
   assert.equal(events.size, 0);

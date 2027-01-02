@@ -392,7 +392,7 @@ function npcItems(d, html, labels, sources) {
   });
   for (const field of ["actions", "items", "passives", "effects"]) {
     for (const feature of d[field] ?? []) {
-      const value = actionNotes(feature).map(html).join("") + html(feature.description);
+      const value = html(feature.description);
       const system = { description:{ value }, ...ruleFields(feature) };
       if (feature.frequency) {
         const { max, per } = feature.frequency;
@@ -409,7 +409,12 @@ function npcItems(d, html, labels, sources) {
         type = "action";
         Object.assign(system, abilityFields(field === "actions" ? feature.cost : undefined));
       }
-      items.push(embedded({ name:feature.name, type, system }, feature, sources));
+      const item = embedded({ name:feature.name, type, system }, feature, sources);
+      // Trigger and requirements are independent GM fields. Prefix them
+      // after choosing the body so restoring a native link keeps both.
+      const prefix = actionNotes(feature).map(html).join("");
+      if (prefix) item.system.description = {value:prefix + item.system.description.value};
+      items.push(item);
     }
   }
   for (const row of d.spellcasting ?? []) {

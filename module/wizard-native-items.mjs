@@ -73,8 +73,12 @@ export function selectNative(d, attacks, template, sources) {
     const originals = items.filter(i => group(i) === field);
     for (const [part, original] of pairs(parts, originals, field === "attacks" ? sameStrike : null)) {
       const item = copy(original);
-      if (field !== "attacks" && !part.trigger && !part.requirements &&
-          item.system.description && template.unchanged(field, part)) restored.add(part);
+      if (field !== "attacks" && item.system.description?.value &&
+          (part.description || originals.filter(i => i.name === part.name).length === 1) &&
+          template.unchanged(field, part, original)) {
+        restored.add(part);
+        if (!part.description) sources.lines.push("Restore original Item links · " + part.name);
+      }
       sources.matched.set(part, item);
       selected.set(original, item);
     }
