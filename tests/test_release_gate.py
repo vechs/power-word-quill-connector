@@ -32,6 +32,14 @@ class ReleaseGate(unittest.TestCase):
         self.assertIn('sh tests/relay-image.sh "${{ matrix.arch }}"',
                       [step.get("run") for step in images["steps"] if "if" not in step])
 
+    def test_relay_image_mounts_mechanics_fixtures_read_only(self):
+        root = Path(__file__).resolve().parents[1]
+        script = (root / "tests/relay-image.sh").read_text()
+        for name in ("pf2e-mechanics", "pf2e-rule-profiles"):
+            fixture = f"tests/{name}.json"
+            self.assertTrue((root / fixture).is_file())
+            self.assertIn(f"type=bind,src=$PWD/{fixture},dst=/{fixture},readonly", script)
+
     def test_no_independent_publication(self):
         entry = workflow("relay-image.yml")
         jobs = entry["jobs"]
